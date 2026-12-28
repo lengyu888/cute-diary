@@ -1,0 +1,1710 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>✨ 小可爱日记本 ✨</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary-color: #ff9a9e;
+            --secondary-color: #fad0c4;
+            --accent-color: #ff6b95;
+            --background-gradient: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%);
+            --card-bg: rgba(255, 255, 255, 0.95);
+            --text-color: #5a4a4a;
+            --shadow: 0 10px 30px rgba(255, 107, 149, 0.2);
+        }
+
+        body {
+            font-family: 'Microsoft YaHei', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: var(--background-gradient);
+            min-height: 100vh;
+            color: var(--text-color);
+            line-height: 1.6;
+        }
+
+        .app-container {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            min-height: 100vh;
+        }
+
+        .header {
+            text-align: center;
+            padding: 30px 0;
+            position: relative;
+        }
+
+        .header h1 {
+            font-size: 2.5rem;
+            color: var(--accent-color);
+            text-shadow: 2px 2px 4px rgba(255, 107, 149, 0.3);
+            animation: float 3s ease-in-out infinite;
+        }
+
+        .header p {
+            color: #8a7a7a;
+            margin-top: 10px;
+            font-size: 1.1rem;
+        }
+
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+
+        .btn {
+            background: linear-gradient(135deg, var(--primary-color), var(--accent-color));
+            color: white;
+            border: none;
+            padding: 12px 30px;
+            border-radius: 25px;
+            cursor: pointer;
+            font-size: 1rem;
+            transition: all 0.3s ease;
+            box-shadow: 0 5px 15px rgba(255, 107, 149, 0.4);
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(255, 107, 149, 0.5);
+        }
+
+        .btn-secondary {
+            background: linear-gradient(135deg, #a8edea 0%, #fed6e3 100%);
+            color: var(--text-color);
+        }
+
+        .diary-list {
+            display: grid;
+            gap: 20px;
+            margin-top: 30px;
+        }
+
+        .diary-card {
+            background: var(--card-bg);
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: var(--shadow);
+            transition: all 0.3s ease;
+            cursor: pointer;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .diary-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 5px;
+            background: linear-gradient(90deg, var(--primary-color), var(--accent-color), var(--secondary-color));
+        }
+
+        .diary-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 40px rgba(255, 107, 149, 0.3);
+        }
+
+        .diary-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .diary-date {
+            font-size: 0.9rem;
+            color: #9a8a8a;
+        }
+
+        .diary-mood {
+            font-size: 1.5rem;
+        }
+
+        .diary-weather {
+            font-size: 1.2rem;
+            margin-left: 10px;
+        }
+
+        .diary-title {
+            font-size: 1.4rem;
+            color: var(--accent-color);
+            margin-bottom: 10px;
+        }
+
+        .diary-preview {
+            color: #7a6a6a;
+            font-size: 0.95rem;
+            display: -webkit-box;
+            -webkit-line-clamp: 3;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+
+        .diary-media-preview {
+            display: flex;
+            gap: 10px;
+            margin-top: 15px;
+            flex-wrap: wrap;
+        }
+
+        .media-thumb {
+            width: 80px;
+            height: 80px;
+            border-radius: 10px;
+            object-fit: cover;
+            transition: transform 0.3s ease;
+        }
+
+        .media-thumb:hover {
+            transform: scale(1.1);
+        }
+
+        .diary-tags {
+            display: flex;
+            gap: 8px;
+            margin-top: 15px;
+            flex-wrap: wrap;
+        }
+
+        .tag {
+            background: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%);
+            padding: 5px 12px;
+            border-radius: 15px;
+            font-size: 0.85rem;
+            color: #8a6a6a;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            background: var(--card-bg);
+            border-radius: 20px;
+            box-shadow: var(--shadow);
+        }
+
+        .empty-state .icon {
+            font-size: 5rem;
+            margin-bottom: 20px;
+            animation: bounce 2s infinite;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-20px); }
+        }
+
+        .empty-state p {
+            font-size: 1.2rem;
+            color: #9a8a8a;
+            margin-bottom: 20px;
+        }
+
+        .editor-container {
+            background: var(--card-bg);
+            border-radius: 20px;
+            padding: 30px;
+            box-shadow: var(--shadow);
+            margin-top: 20px;
+        }
+
+        .form-group {
+            margin-bottom: 25px;
+        }
+
+        .form-group label {
+            display: block;
+            margin-bottom: 10px;
+            font-weight: 600;
+            color: var(--accent-color);
+            font-size: 1.1rem;
+        }
+
+        .form-input {
+            width: 100%;
+            padding: 15px;
+            border: 2px solid #f0e0e0;
+            border-radius: 15px;
+            font-size: 1rem;
+            transition: all 0.3s ease;
+            background: #fff;
+        }
+
+        .form-input:focus {
+            outline: none;
+            border-color: var(--accent-color);
+            box-shadow: 0 0 0 3px rgba(255, 107, 149, 0.1);
+        }
+
+        textarea.form-input {
+            resize: vertical;
+            min-height: 200px;
+            font-family: inherit;
+        }
+
+        .mood-selector, .weather-selector {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .mood-option, .weather-option {
+            width: 60px;
+            height: 60px;
+            border: 3px solid transparent;
+            border-radius: 15px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 2rem;
+            background: #fff;
+            transition: all 0.3s ease;
+        }
+
+        .mood-option:hover, .weather-option:hover {
+            transform: scale(1.1);
+        }
+
+        .mood-option.selected, .weather-option.selected {
+            border-color: var(--accent-color);
+            background: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%);
+            box-shadow: 0 5px 15px rgba(255, 107, 149, 0.3);
+        }
+
+        .file-upload-area {
+            border: 3px dashed #f0d0d0;
+            border-radius: 15px;
+            padding: 40px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            background: #fff;
+        }
+
+        .file-upload-area:hover {
+            border-color: var(--accent-color);
+            background: #fff5f5;
+        }
+
+        .file-upload-area .icon {
+            font-size: 3rem;
+            margin-bottom: 15px;
+        }
+
+        .file-upload-area p {
+            color: #9a8a8a;
+        }
+
+        .file-upload-area input {
+            display: none;
+        }
+
+        .uploaded-files {
+            display: flex;
+            gap: 15px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+
+        .uploaded-file {
+            position: relative;
+            width: 120px;
+            height: 120px;
+            border-radius: 10px;
+            overflow: hidden;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.1);
+        }
+
+        .uploaded-file img, .uploaded-file video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .uploaded-file .remove-btn {
+            position: absolute;
+            top: 5px;
+            right: 5px;
+            width: 25px;
+            height: 25px;
+            background: rgba(255, 0, 0, 0.8);
+            color: white;
+            border: none;
+            border-radius: 50%;
+            cursor: pointer;
+            font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .form-actions {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+            margin-top: 30px;
+        }
+
+        .view-container {
+            background: var(--card-bg);
+            border-radius: 20px;
+            padding: 30px;
+            box-shadow: var(--shadow);
+        }
+
+        .view-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 25px;
+            padding-bottom: 20px;
+            border-bottom: 2px solid #f0e0e0;
+        }
+
+        .view-title {
+            font-size: 2rem;
+            color: var(--accent-color);
+            margin-bottom: 10px;
+        }
+
+        .view-meta {
+            color: #9a8a8a;
+            font-size: 0.95rem;
+        }
+
+        .view-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        .view-content {
+            font-size: 1.1rem;
+            line-height: 1.8;
+            white-space: pre-wrap;
+            margin-bottom: 30px;
+        }
+
+        .view-media {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+
+        .view-media img, .view-media video {
+            width: 100%;
+            border-radius: 15px;
+            cursor: pointer;
+            transition: transform 0.3s ease;
+        }
+
+        .view-media img:hover, .view-media video:hover {
+            transform: scale(1.05);
+        }
+
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: rgba(0, 0, 0, 0.9);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .modal.active {
+            display: flex;
+        }
+
+        .modal img, .modal video {
+            max-width: 90%;
+            max-height: 90%;
+            border-radius: 10px;
+        }
+
+        .modal-close {
+            position: absolute;
+            top: 20px;
+            right: 30px;
+            font-size: 3rem;
+            color: white;
+            cursor: pointer;
+            transition: transform 0.3s ease;
+        }
+
+        .modal-close:hover {
+            transform: scale(1.2);
+        }
+
+        .search-box {
+            margin: 20px 0;
+            position: relative;
+        }
+
+        .search-box input {
+            width: 100%;
+            padding: 15px 20px;
+            padding-left: 50px;
+            border: 2px solid #f0e0e0;
+            border-radius: 25px;
+            font-size: 1rem;
+            background: var(--card-bg);
+        }
+
+        .search-box::before {
+            content: '🔍';
+            position: absolute;
+            left: 20px;
+            top: 50%;
+            transform: translateY(-50%);
+            font-size: 1.2rem;
+        }
+
+        .filter-tabs {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+
+        .filter-tab {
+            padding: 10px 20px;
+            border-radius: 20px;
+            background: var(--card-bg);
+            border: 2px solid transparent;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            font-size: 0.95rem;
+        }
+
+        .filter-tab:hover {
+            border-color: var(--accent-color);
+        }
+
+        .filter-tab.active {
+            background: linear-gradient(135deg, var(--primary-color), var(--accent-color));
+            color: white;
+        }
+
+        .stats-bar {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 15px;
+            margin-bottom: 20px;
+        }
+
+        .stat-card {
+            background: var(--card-bg);
+            padding: 20px;
+            border-radius: 15px;
+            text-align: center;
+            box-shadow: 0 5px 15px rgba(0, 0, 0, 0.05);
+        }
+
+        .stat-card .icon {
+            font-size: 2rem;
+            margin-bottom: 10px;
+        }
+
+        .stat-card .number {
+            font-size: 2rem;
+            font-weight: bold;
+            color: var(--accent-color);
+        }
+
+        .stat-card .label {
+            color: #9a8a8a;
+            font-size: 0.9rem;
+        }
+
+        @media (max-width: 600px) {
+            .app-container {
+                padding: 15px;
+            }
+
+            .header h1 {
+                font-size: 1.8rem;
+            }
+
+            .diary-card {
+                padding: 20px;
+            }
+
+            .editor-container, .view-container {
+                padding: 20px;
+            }
+
+            .form-actions {
+                flex-direction: column;
+            }
+
+            .btn {
+                width: 100%;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="app-container">
+        <header class="header">
+            <h1>✨ 小可爱日记本 ✨</h1>
+            <p>记录每一天的美好时光 🌸</p>
+        </header>
+
+        <div id="app">
+        </div>
+        <div id="backupStatus" style="text-align: center; margin: 10px 0; padding: 10px; border-radius: 10px; background: var(--card-bg); display: none;">
+            <span id="backupStatusText">自动备份已启用</span>
+            <button onclick="disableAutoBackup()" style="margin-left: 10px; padding: 5px 10px; border: none; border-radius: 15px; background: #ff6b95; color: white; cursor: pointer;">关闭</button>
+        </div>
+    </div>
+
+    <div class="modal" id="mediaModal">
+        <span class="modal-close" onclick="closeModal()">&times;</span>
+        <div id="modalContent"></div>
+    </div>
+
+    <script>
+        const moods = [
+            { emoji: '😄', label: '开心' },
+            { emoji: '😊', label: '愉快' },
+            { emoji: '🥰', label: '幸福' },
+            { emoji: '😢', label: '难过' },
+            { emoji: '😡', label: '生气' },
+            { emoji: '😰', label: '焦虑' },
+            { emoji: '🤔', label: '思考' },
+            { emoji: '😴', label: '困倦' },
+            { emoji: '🤩', label: '兴奋' },
+            { emoji: '😌', label: '平静' }
+        ];
+
+        const weatherOptions = [
+            { emoji: '☀️', label: '晴天' },
+            { emoji: '🌤️', label: '多云' },
+            { emoji: '🌧️', label: '雨天' },
+            { emoji: '❄️', label: '雪天' },
+            { emoji: '🌙', label: '夜晚' },
+            { emoji: '⛈️', label: '雷雨' },
+            { emoji: '🌈', label: '彩虹' },
+            { emoji: '🌫️', label: '雾天' }
+        ];
+
+        let diaries = [];
+        let currentView = 'list';
+        let editingDiary = null;
+        let searchQuery = '';
+        let moodFilter = '';
+        let fileInput = null;
+        let uploadedFiles = [];
+        let autoBackupEnabled = true; // 强制启用本地备份
+        let backupFilePath = 'diary_data.json';
+        let backupFileHandle = null;
+        let backupInProgress = false;
+        let isDataLoaded = false;
+
+        async function saveToStorage() {
+            let storageSuccess = false;
+            try {
+                // 使用 File System Access API 保存数据到本地文件
+                if (!backupFileHandle) {
+                    // 如果没有文件句柄，请求用户选择文件
+                    const options = {
+                        suggestedName: backupFilePath,
+                        types: [
+                            { accept: { 'application/json': ['.json'] } }
+                        ],
+                        excludeAcceptAllOption: true
+                    };
+                    backupFileHandle = await window.showSaveFilePicker(options);
+                    backupFilePath = backupFileHandle.name;
+                }
+                
+                // 保存数据到文件
+                const dataToSave = {
+                    diaries: diaries,
+                    lastModified: new Date().toISOString(),
+                    version: '1.0'
+                };
+                
+                const jsonString = JSON.stringify(dataToSave, null, 2);
+                const writable = await backupFileHandle.createWritable();
+                await writable.write(jsonString);
+                await writable.close();
+                
+                storageSuccess = true;
+            } catch (error) {
+                console.error('本地文件存储失败:', error);
+                // 存储失败，给用户提示
+                if (error.name !== 'AbortError') {
+                    alert('日记保存失败：' + error.message + '\n请尝试重新选择保存位置。');
+                }
+            } finally {
+                backupInProgress = false;
+            }
+            
+            return storageSuccess;
+        }
+
+        function formatDate(dateStr) {
+            const date = new Date(dateStr);
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const day = String(date.getDate()).padStart(2, '0');
+            const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+            const weekday = weekdays[date.getDay()];
+            return `${year}年${month}月${day}日 ${weekday}`;
+        }
+
+        async function loadFromLocalFile() {
+            try {
+                // 请求用户选择本地文件
+                const options = {
+                    types: [
+                        { accept: { 'application/json': ['.json'] } }
+                    ],
+                    excludeAcceptAllOption: true
+                };
+                
+                const [fileHandle] = await window.showOpenFilePicker(options);
+                backupFileHandle = fileHandle;
+                backupFilePath = fileHandle.name;
+                
+                // 读取文件内容
+                const file = await fileHandle.getFile();
+                const jsonString = await file.text();
+                const data = JSON.parse(jsonString);
+                
+                // 加载日记数据
+                if (data.diaries && Array.isArray(data.diaries)) {
+                    diaries = data.diaries;
+                }
+                
+                isDataLoaded = true;
+                // 加载完成后渲染页面
+                render();
+                // 自动启用备份功能
+                autoBackupEnabled = true;
+                showBackupStatus();
+                return true;
+            } catch (error) {
+                console.error('加载本地文件失败:', error);
+                // 如果用户取消选择，不做处理
+                if (error.name !== 'AbortError') {
+                    alert('加载本地文件失败：' + error.message);
+                }
+                return false;
+            }
+        }
+
+        function getMoodByEmoji(emoji) {
+            return moods.find(m => m.emoji === emoji);
+        }
+
+        function getWeatherByEmoji(emoji) {
+            return weatherOptions.find(w => w.emoji === emoji);
+        }
+
+        function render() {
+            const app = document.getElementById('app');
+            
+            switch(currentView) {
+                case 'list':
+                    app.innerHTML = renderListView();
+                    break;
+                case 'editor':
+                    app.innerHTML = renderEditorView();
+                    initEditor();
+                    break;
+                case 'view':
+                    app.innerHTML = renderViewView();
+                    break;
+            }
+            
+            // 每次渲染后检查并显示备份状态
+            showBackupStatus();
+        }
+
+        function renderListView() {
+            const filteredDiaries = diaries.filter(diary => {
+                const lowerQuery = searchQuery.toLowerCase();
+                const matchSearch = searchQuery === '' || 
+                    diary.title.toLowerCase().includes(lowerQuery) ||
+                    diary.content.toLowerCase().includes(lowerQuery) ||
+                    formatDate(diary.date).toLowerCase().includes(lowerQuery) ||
+                    (diary.tags && diary.tags.some(tag => tag.toLowerCase().includes(lowerQuery)));
+                const matchMood = moodFilter === '' || diary.mood === moodFilter;
+                return matchSearch && matchMood;
+            });
+
+            const totalDiaries = diaries.length;
+            const totalImages = diaries.reduce((sum, d) => sum + (d.images ? d.images.length : 0), 0);
+            const totalVideos = diaries.reduce((sum, d) => sum + (d.videos ? d.videos.length : 0), 0);
+            const moodCounts = {};
+            diaries.forEach(d => {
+                if (d.mood) moodCounts[d.mood] = (moodCounts[d.mood] || 0) + 1;
+            });
+            const topMood = Object.entries(moodCounts).sort((a, b) => b[1] - a[1])[0];
+
+            let html = `
+                <div class="stats-bar">
+                    <div class="stat-card">
+                        <div class="icon">📔</div>
+                        <div class="number">${totalDiaries}</div>
+                        <div class="label">日记总数</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="icon">🖼️</div>
+                        <div class="number">${totalImages}</div>
+                        <div class="label">照片数量</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="icon">🎬</div>
+                        <div class="number">${totalVideos}</div>
+                        <div class="label">视频数量</div>
+                    </div>
+                    <div class="stat-card">
+                        <div class="icon">💝</div>
+                        <div class="number">${topMood ? getMoodByEmoji(topMood[0])?.emoji : '😊'}</div>
+                        <div class="label">常用心情</div>
+                    </div>
+                </div>
+
+                <div class="search-box">
+                    <input type="text" placeholder="搜索日记..." 
+                           oninput="handleSearch(this.value)" 
+                           id="searchInput">
+                </div>
+
+                <div class="filter-tabs">
+                    <div class="filter-tab ${moodFilter === '' ? 'active' : ''}" onclick="filterByMood('')">全部</div>
+                    ${moods.map(m => `
+                        <div class="filter-tab ${moodFilter === m.emoji ? 'active' : ''}" 
+                             onclick="filterByMood('${m.emoji}')">${m.emoji}</div>
+                    `).join('')}
+                </div>
+
+                <div style="display: flex; gap: 10px; margin: 20px 0; flex-wrap: wrap;">
+                    <button class="btn" onclick="createNewDiary()" style="flex: 1;">
+                        ✨ 写新日记
+                    </button>
+                    <button class="btn btn-secondary" onclick="exportDiaries()" style="flex: 1;">
+                        💾 导出数据
+                    </button>
+                    <button class="btn btn-secondary" onclick="document.getElementById('importInput').click()" style="flex: 1;">
+                        📤 导入数据
+                    </button>
+                    <input type="file" id="importInput" accept=".json" style="display: none;" onchange="handleImport(event)">
+                </div>
+
+                <div class="diary-list">
+            `;
+
+            if (filteredDiaries.length === 0) {
+                html += `
+                    <div class="empty-state">
+                        <div class="icon">📖</div>
+                        <p>${diaries.length === 0 ? '还没有日记哦，快来写第一篇吧～' : '没有找到匹配的日记'}</p>
+                        ${diaries.length === 0 ? '<button class="btn" onclick="createNewDiary()">✨ 开始写日记</button>' : ''}
+                    </div>
+                `;
+            } else {
+                filteredDiaries.sort((a, b) => new Date(b.date) - new Date(a.date));
+                
+                filteredDiaries.forEach(diary => {
+                    const mood = getMoodByEmoji(diary.mood);
+                    const weather = getWeatherByEmoji(diary.weather);
+                    const preview = diary.content.substring(0, 100);
+                    
+                    html += `
+                        <div class="diary-card" onclick="viewDiary('${diary.id}')">
+                            <div class="diary-card-header">
+                                <div class="diary-date">${formatDate(diary.date)}</div>
+                                <div>
+                                    ${mood ? `<span class="diary-mood" title="${mood.label}">${mood.emoji}</span>` : ''}
+                                    ${weather ? `<span class="diary-weather" title="${weather.label}">${weather.emoji}</span>` : ''}
+                                </div>
+                            </div>
+                            <div class="diary-title">${diary.title || '无标题'}</div>
+                            <div class="diary-preview">${preview || '暂无内容'}</div>
+                            ${diary.images && diary.images.length > 0 ? `
+                                <div class="diary-media-preview">
+                                    ${diary.images.slice(0, 4).map(img => `
+                                        <img src="${img}" class="media-thumb" onclick="event.stopPropagation(); openModal('${img}', 'image')">
+                                    `).join('')}
+                                    ${diary.images.length > 4 ? `<div class="media-thumb" style="background: #f0e0e0; display: flex; align-items: center; justify-content: center; font-size: 1.5rem;">+${diary.images.length - 4}</div>` : ''}
+                                </div>
+                            ` : ''}
+                            ${diary.videos && diary.videos.length > 0 ? `
+                                <div class="diary-media-preview">
+                                    ${diary.videos.slice(0, 2).map(video => `
+                                        <video src="${video}" class="media-thumb" onclick="event.stopPropagation(); openModal('${video}', 'video')"></video>
+                                    `).join('')}
+                                </div>
+                            ` : ''}
+                            ${diary.tags && diary.tags.length > 0 ? `
+                                <div class="diary-tags">
+                                    ${diary.tags.map(tag => `<span class="tag">#${tag}</span>`).join('')}
+                                </div>
+                            ` : ''}
+                        </div>
+                    `;
+                });
+            }
+
+            html += '</div>';
+            return html;
+        }
+
+        function renderEditorView() {
+            const isEdit = editingDiary !== null;
+            const diary = isEdit ? diaries.find(d => d.id === editingDiary) : {
+                title: '',
+                content: '',
+                mood: '',
+                weather: '',
+                tags: [],
+                images: [],
+                videos: []
+            };
+
+            return `
+                <div class="editor-container">
+                    <h2 style="text-align: center; color: var(--accent-color); margin-bottom: 25px;">
+                        ${isEdit ? '✏️ 编辑日记' : '✨ 写新日记'}
+                    </h2>
+
+                    <div class="form-group">
+                        <label>📌 标题</label>
+                        <input type="text" class="form-input" id="diaryTitle" placeholder="给日记起个标题吧~" value="${diary.title}">
+                    </div>
+
+                    <div class="form-group">
+                        <label>💭 心情</label>
+                        <div class="mood-selector">
+                            ${moods.map(m => `
+                                <div class="mood-option ${diary.mood === m.emoji ? 'selected' : ''}" 
+                                     data-emoji="${m.emoji}" title="${m.label}">
+                                    ${m.emoji}
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>🌤️ 天气</label>
+                        <div class="weather-selector">
+                            ${weatherOptions.map(w => `
+                                <div class="weather-option ${diary.weather === w.emoji ? 'selected' : ''}" 
+                                     data-emoji="${w.emoji}" title="${w.label}">
+                                    ${w.emoji}
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label>📝 内容</label>
+                        <textarea class="form-input" id="diaryContent" placeholder="今天发生了什么有趣的事情呢？">${diary.content}</textarea>
+                    </div>
+
+                    <div class="form-group">
+                        <label>🏷️ 标签</label>
+                        <input type="text" class="form-input" id="diaryTags" 
+                               placeholder="多个标签用逗号分隔，如：生活,工作,旅行" 
+                               value="${diary.tags ? diary.tags.join(', ') : ''}">
+                    </div>
+
+                    <div class="form-group">
+                        <label>📷 图片和视频</label>
+                        <div class="file-upload-area" onclick="document.getElementById('fileInput').click()">
+                            <div class="icon">📸</div>
+                            <p>点击上传图片或视频</p>
+                            <p style="font-size: 0.85rem; margin-top: 10px;">支持 jpg、png、gif、mp4、webm 格式</p>
+                            <input type="file" id="fileInput" accept="image/*,video/*" multiple onchange="handleFileUpload(event)">
+                        </div>
+                        <div class="uploaded-files" id="uploadedFiles"></div>
+                    </div>
+
+                    <div class="form-actions">
+                        <button class="btn btn-secondary" onclick="goBack()">取消</button>
+                        <button class="btn" onclick="saveDiary()">💾 保存日记</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderViewView() {
+            const diary = diaries.find(d => d.id === editingDiary);
+            if (!diary) return '';
+
+            const mood = getMoodByEmoji(diary.mood);
+            const weather = getWeatherByEmoji(diary.weather);
+
+            return `
+                <div class="view-container">
+                    <div class="view-header">
+                        <div>
+                            <div class="view-title">${diary.title || '无标题'}</div>
+                            <div class="view-meta">
+                                ${formatDate(diary.date)}
+                                ${mood ? ` · ${mood.emoji} ${mood.label}` : ''}
+                                ${weather ? ` · ${weather.emoji} ${weather.label}` : ''}
+                            </div>
+                        </div>
+                        <div class="view-actions">
+                            <button class="btn btn-secondary" onclick="editDiary('${diary.id}')">✏️ 编辑</button>
+                            <button class="btn btn-secondary" onclick="deleteDiary('${diary.id}')">🗑️ 删除</button>
+                            <button class="btn btn-secondary" onclick="goBack()">← 返回</button>
+                        </div>
+                    </div>
+
+                    <div class="view-content">${diary.content || '暂无内容'}</div>
+
+                    ${diary.images && diary.images.length > 0 ? `
+                        <div class="view-media">
+                            ${diary.images.map(img => `
+                                <img src="${img}" onclick="openModal('${img}', 'image')">
+                            `).join('')}
+                        </div>
+                    ` : ''}
+
+                    ${diary.videos && diary.videos.length > 0 ? `
+                        <div class="view-media">
+                            ${diary.videos.map(video => `
+                                <video src="${video}" controls onclick="openModal('${video}', 'video')"></video>
+                            `).join('')}
+                        </div>
+                    ` : ''}
+
+                    ${diary.tags && diary.tags.length > 0 ? `
+                        <div class="diary-tags">
+                            ${diary.tags.map(tag => `<span class="tag">#${tag}</span>`).join('')}
+                        </div>
+                    ` : ''}
+                </div>
+            `;
+        }
+
+        function initEditor() {
+            const moodOptions = document.querySelectorAll('.mood-option');
+            const weatherOptions = document.querySelectorAll('.weather-option');
+
+            moodOptions.forEach(option => {
+                option.addEventListener('click', () => {
+                    moodOptions.forEach(o => o.classList.remove('selected'));
+                    option.classList.add('selected');
+                });
+            });
+
+            weatherOptions.forEach(option => {
+                option.addEventListener('click', () => {
+                    weatherOptions.forEach(o => o.classList.remove('selected'));
+                    option.classList.add('selected');
+                });
+            });
+
+            updateUploadedFiles();
+        }
+
+        function updateUploadedFiles() {
+            const container = document.getElementById('uploadedFiles');
+            if (!container) return;
+
+            container.innerHTML = uploadedFiles.map((file, index) => {
+                const isVideo = file.startsWith('data:video') || file.includes('.mp4') || file.includes('.webm');
+                return `
+                    <div class="uploaded-file">
+                        ${isVideo ? `
+                            <video src="${file}"></video>
+                        ` : `
+                            <img src="${file}">
+                        `}
+                        <button class="remove-btn" onclick="removeFile(${index})">×</button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function handleFileUpload(event) {
+            const files = event.target.files;
+            const maxFileSize = 10 * 1024 * 1024; // 10MB
+            
+            Array.from(files).forEach(file => {
+                if (file.type.startsWith('image/')) {
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                        uploadedFiles.push(e.target.result);
+                        updateUploadedFiles();
+                    };
+                    reader.readAsDataURL(file);
+                } else if (file.type.startsWith('video/')) {
+                    // 显示处理状态
+                    const uploadArea = document.querySelector('.file-upload-area');
+                    const originalContent = uploadArea.innerHTML;
+                    
+                    if (file.size <= maxFileSize) {
+                        // 小视频直接上传，不压缩
+                        uploadArea.innerHTML = '<div class="icon">⏳</div><p>正在处理视频文件...</p>';
+                        uploadArea.style.pointerEvents = 'none';
+                        
+                        const reader = new FileReader();
+                        reader.onload = (e) => {
+                            uploadedFiles.push(e.target.result);
+                            updateUploadedFiles();
+                            // 恢复上传区域
+                            uploadArea.innerHTML = originalContent;
+                            uploadArea.style.pointerEvents = 'auto';
+                        };
+                        
+                        reader.onerror = () => {
+                            alert('视频文件处理失败，请重试。');
+                            uploadArea.innerHTML = originalContent;
+                            uploadArea.style.pointerEvents = 'auto';
+                        };
+                        
+                        reader.readAsDataURL(file);
+                    } else {
+                        // 大视频进行压缩
+                        uploadArea.innerHTML = '<div class="icon">⏳</div><p>正在压缩视频文件...</p>';
+                        uploadArea.style.pointerEvents = 'none';
+                        
+                        // 压缩视频
+                        compressVideo(file).then(compressedVideo => {
+                            uploadedFiles.push(compressedVideo);
+                            updateUploadedFiles();
+                            // 恢复上传区域
+                            uploadArea.innerHTML = originalContent;
+                            uploadArea.style.pointerEvents = 'auto';
+                        }).catch(error => {
+                            console.error('视频压缩失败:', error);
+                            alert('视频压缩失败，请重试。');
+                            uploadArea.innerHTML = originalContent;
+                            uploadArea.style.pointerEvents = 'auto';
+                        });
+                    }
+                }
+            });
+        }
+
+        // 压缩视频函数
+        function compressVideo(file) {
+            return new Promise((resolve, reject) => {
+                // 检查文件大小，超过50MB的文件提示用户
+                if (file.size > 50 * 1024 * 1024) {
+                    alert('视频文件过大，建议选择小于50MB的视频。');
+                    reject(new Error('文件过大'));
+                    return;
+                }
+                
+                const video = document.createElement('video');
+                video.src = URL.createObjectURL(file);
+                
+                video.onloadedmetadata = () => {
+                    const canvas = document.createElement('canvas');
+                    const ctx = canvas.getContext('2d');
+                    
+                    // 设置压缩后的视频尺寸
+                    const maxWidth = 640;
+                    const maxHeight = 480;
+                    let width = video.videoWidth;
+                    let height = video.videoHeight;
+                    
+                    if (width > maxWidth) {
+                        height = (height * maxWidth) / width;
+                        width = maxWidth;
+                    }
+                    if (height > maxHeight) {
+                        width = (width * maxHeight) / height;
+                        height = maxHeight;
+                    }
+                    
+                    canvas.width = width;
+                    canvas.height = height;
+                    
+                    // 创建MediaRecorder，设置较低的比特率
+                    const stream = canvas.captureStream(24); // 降低帧率到24fps
+                    const recorder = new MediaRecorder(stream, {
+                        mimeType: 'video/webm;codecs=vp8', // 使用vp8编码，兼容性更好
+                        videoBitsPerSecond: 500000 // 设置比特率为500kbps
+                    });
+                    
+                    const chunks = [];
+                    let progress = 0;
+                    const duration = video.duration;
+                    const uploadArea = document.querySelector('.file-upload-area');
+                    
+                    recorder.ondataavailable = (e) => {
+                        if (e.data.size > 0) {
+                            chunks.push(e.data);
+                        }
+                    };
+                    
+                    recorder.onstop = () => {
+                        const blob = new Blob(chunks, { type: 'video/webm' });
+                        
+                        // 检查压缩后的文件大小
+                        if (blob.size > 10 * 1024 * 1024) {
+                            alert('压缩后的视频仍然过大，请选择更短的视频。');
+                            URL.revokeObjectURL(video.src);
+                            reject(new Error('压缩后文件过大'));
+                            return;
+                        }
+                        
+                        const reader = new FileReader();
+                        reader.onload = (e) => {
+                            URL.revokeObjectURL(video.src);
+                            resolve(e.target.result);
+                        };
+                        reader.onerror = reject;
+                        reader.readAsDataURL(blob);
+                    };
+                    
+                    recorder.start();
+                    
+                    // 播放视频并绘制到canvas
+                    video.play().then(() => {
+                        const drawFrame = () => {
+                            if (video.ended) {
+                                recorder.stop();
+                                return;
+                            }
+                            ctx.drawImage(video, 0, 0, width, height);
+                            
+                            // 更新进度
+                            progress = video.currentTime / duration * 100;
+                            if (uploadArea) {
+                                uploadArea.innerHTML = `<div class="icon">⏳</div><p>正在压缩视频文件... ${Math.round(progress)}%</p>`;
+                            }
+                            
+                            requestAnimationFrame(drawFrame);
+                        };
+                        drawFrame();
+                    }).catch(reject);
+                };
+                
+                video.onerror = reject;
+            });
+        }
+
+        function removeFile(index) {
+            uploadedFiles.splice(index, 1);
+            updateUploadedFiles();
+        }
+
+        function createNewDiary() {
+            editingDiary = null;
+            uploadedFiles = [];
+            currentView = 'editor';
+            render();
+        }
+
+        function viewDiary(id) {
+            editingDiary = id;
+            currentView = 'view';
+            render();
+        }
+
+        function editDiary(id) {
+            editingDiary = id;
+            // 加载原有日记的图片和视频到uploadedFiles数组
+            const diary = diaries.find(d => d.id === id);
+            if (diary) {
+                uploadedFiles = [...(diary.images || []), ...(diary.videos || [])];
+            } else {
+                uploadedFiles = [];
+            }
+            currentView = 'editor';
+            render();
+        }
+
+        async function saveDiary() {
+            const title = document.getElementById('diaryTitle').value.trim();
+            const content = document.getElementById('diaryContent').value.trim();
+            const tagsInput = document.getElementById('diaryTags').value.trim();
+
+            const selectedMood = document.querySelector('.mood-option.selected');
+            const mood = selectedMood ? selectedMood.dataset.emoji : '';
+
+            const selectedWeather = document.querySelector('.weather-option.selected');
+            const weather = selectedWeather ? selectedWeather.dataset.emoji : '';
+
+            const tags = tagsInput ? tagsInput.split(',').map(t => t.trim()).filter(t => t) : [];
+
+            const images = uploadedFiles.filter(f => f.startsWith('data:image'));
+            const videos = uploadedFiles.filter(f => f.startsWith('data:video'));
+
+            let originalDiary;
+            if (editingDiary) {
+                const index = diaries.findIndex(d => d.id === editingDiary);
+                if (index !== -1) {
+                    originalDiary = { ...diaries[index] };
+                    diaries[index] = {
+                        ...diaries[index],
+                        title,
+                        content,
+                        mood,
+                        weather,
+                        tags,
+                        images: images, // 总是使用新的images数组
+                        videos: videos, // 总是使用新的videos数组
+                        updatedAt: new Date().toISOString()
+                    };
+                }
+            } else {
+                const newDiary = {
+                    id: Date.now().toString(),
+                    title,
+                    content,
+                    mood,
+                    weather,
+                    tags,
+                    images,
+                    videos,
+                    date: new Date().toISOString(),
+                    createdAt: new Date().toISOString(),
+                    updatedAt: new Date().toISOString()
+                };
+                diaries.push(newDiary);
+            }
+
+            const storageSuccess = await saveToStorage();
+            if (storageSuccess) {
+                uploadedFiles = [];
+                currentView = 'list';
+                render();
+            } else {
+                // 如果存储失败，恢复原来的状态
+                if (!editingDiary) {
+                    diaries.pop();
+                } else if (originalDiary) {
+                    const index = diaries.findIndex(d => d.id === editingDiary);
+                    if (index !== -1) {
+                        diaries[index] = originalDiary;
+                    }
+                }
+            }
+        }
+
+        async function deleteDiary(id) {
+            if (confirm('确定要删除这篇日记吗？删除后无法恢复哦～')) {
+                diaries = diaries.filter(d => d.id !== id);
+                await saveToStorage();
+                currentView = 'list';
+                render();
+            }
+        }
+
+        function goBack() {
+            uploadedFiles = [];
+            currentView = 'list';
+            render();
+        }
+
+        function handleSearch(query) {
+            searchQuery = query;
+            // 直接更新日记列表，不重新渲染整个页面
+            const diaryListContainer = document.querySelector('.diary-list');
+            if (diaryListContainer) {
+                const filteredDiaries = diaries.filter(diary => {
+                    const lowerQuery = searchQuery.toLowerCase();
+                    const formattedDate = formatDate(diary.date).toLowerCase();
+                    // 处理日期搜索，支持不同格式的日期输入
+                    const normalizedQuery = lowerQuery.replace(/(\d+)年(\d+)月(\d+)日/g, (match, year, month, day) => {
+                        return `${year}年${String(month).padStart(2, '0')}月${String(day).padStart(2, '0')}日`;
+                    });
+                    const matchSearch = searchQuery === '' || 
+                        diary.title.toLowerCase().includes(lowerQuery) ||
+                        diary.content.toLowerCase().includes(lowerQuery) ||
+                        formattedDate.includes(normalizedQuery) ||
+                        (diary.tags && diary.tags.some(tag => tag.toLowerCase().includes(lowerQuery)));
+                    const matchMood = moodFilter === '' || diary.mood === moodFilter;
+                    return matchSearch && matchMood;
+                });
+
+                if (filteredDiaries.length === 0) {
+                    diaryListContainer.innerHTML = `
+                        <div class="empty-state">
+                            <div class="icon">📖</div>
+                            <p>${diaries.length === 0 ? '还没有日记哦，快来写第一篇吧～' : '没有找到匹配的日记'}</p>
+                            ${diaries.length === 0 ? '<button class="btn" onclick="createNewDiary()">✨ 开始写日记</button>' : ''}
+                        </div>
+                    `;
+                } else {
+                    filteredDiaries.sort((a, b) => new Date(b.date) - new Date(a.date));
+                    
+                    diaryListContainer.innerHTML = filteredDiaries.map(diary => {
+                        const mood = getMoodByEmoji(diary.mood);
+                        const weather = getWeatherByEmoji(diary.weather);
+                        const preview = diary.content.substring(0, 100);
+                        
+                        return `
+                            <div class="diary-card" onclick="viewDiary('${diary.id}')">
+                                <div class="diary-card-header">
+                                    <div class="diary-date">${formatDate(diary.date)}</div>
+                                    <div>
+                                        ${mood ? `<span class="diary-mood" title="${mood.label}">${mood.emoji}</span>` : ''}
+                                        ${weather ? `<span class="diary-weather" title="${weather.label}">${weather.emoji}</span>` : ''}
+                                    </div>
+                                </div>
+                                <div class="diary-title">${diary.title || '无标题'}</div>
+                                <div class="diary-preview">${preview || '暂无内容'}</div>
+                                ${diary.images && diary.images.length > 0 ? `
+                                    <div class="diary-media-preview">
+                                        ${diary.images.slice(0, 4).map(img => `
+                                            <img src="${img}" class="media-thumb" onclick="event.stopPropagation(); openModal('${img}', 'image')">
+                                        `).join('')}
+                                        ${diary.images.length > 4 ? `<div class="media-thumb" style="background: #f0e0e0; display: flex; align-items: center; justify-content: center; font-size: 1.5rem;">+${diary.images.length - 4}</div>` : ''}
+                                    </div>
+                                ` : ''}
+                                ${diary.videos && diary.videos.length > 0 ? `
+                                    <div class="diary-media-preview">
+                                        ${diary.videos.slice(0, 2).map(video => `
+                                            <video src="${video}" class="media-thumb" onclick="event.stopPropagation(); openModal('${video}', 'video')"></video>
+                                        `).join('')}
+                                    </div>
+                                ` : ''}
+                                ${diary.tags && diary.tags.length > 0 ? `
+                                    <div class="diary-tags">
+                                        ${diary.tags.map(tag => `<span class="tag">#${tag}</span>`).join('')}
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }).join('');
+                }
+            }
+        }
+
+        function filterByMood(emoji) {
+            moodFilter = emoji;
+            // 直接更新日记列表，不重新渲染整个页面
+            const diaryListContainer = document.querySelector('.diary-list');
+            if (diaryListContainer) {
+                const filteredDiaries = diaries.filter(diary => {
+                    const lowerQuery = searchQuery.toLowerCase();
+                    const formattedDate = formatDate(diary.date).toLowerCase();
+                    // 处理日期搜索，支持不同格式的日期输入
+                    const normalizedQuery = lowerQuery.replace(/(\d+)年(\d+)月(\d+)日/g, (match, year, month, day) => {
+                        return `${year}年${String(month).padStart(2, '0')}月${String(day).padStart(2, '0')}日`;
+                    });
+                    const matchSearch = searchQuery === '' || 
+                        diary.title.toLowerCase().includes(lowerQuery) ||
+                        diary.content.toLowerCase().includes(lowerQuery) ||
+                        formattedDate.includes(normalizedQuery) ||
+                        (diary.tags && diary.tags.some(tag => tag.toLowerCase().includes(lowerQuery)));
+                    const matchMood = moodFilter === '' || diary.mood === moodFilter;
+                    return matchSearch && matchMood;
+                });
+
+                if (filteredDiaries.length === 0) {
+                    diaryListContainer.innerHTML = `
+                        <div class="empty-state">
+                            <div class="icon">📖</div>
+                            <p>${diaries.length === 0 ? '还没有日记哦，快来写第一篇吧～' : '没有找到匹配的日记'}</p>
+                            ${diaries.length === 0 ? '<button class="btn" onclick="createNewDiary()">✨ 开始写日记</button>' : ''}
+                        </div>
+                    `;
+                } else {
+                    filteredDiaries.sort((a, b) => new Date(b.date) - new Date(a.date));
+                    
+                    diaryListContainer.innerHTML = filteredDiaries.map(diary => {
+                        const mood = getMoodByEmoji(diary.mood);
+                        const weather = getWeatherByEmoji(diary.weather);
+                        const preview = diary.content.substring(0, 100);
+                        
+                        return `
+                            <div class="diary-card" onclick="viewDiary('${diary.id}')">
+                                <div class="diary-card-header">
+                                    <div class="diary-date">${formatDate(diary.date)}</div>
+                                    <div>
+                                        ${mood ? `<span class="diary-mood" title="${mood.label}">${mood.emoji}</span>` : ''}
+                                        ${weather ? `<span class="diary-weather" title="${weather.label}">${weather.emoji}</span>` : ''}
+                                    </div>
+                                </div>
+                                <div class="diary-title">${diary.title || '无标题'}</div>
+                                <div class="diary-preview">${preview || '暂无内容'}</div>
+                                ${diary.images && diary.images.length > 0 ? `
+                                    <div class="diary-media-preview">
+                                        ${diary.images.slice(0, 4).map(img => `
+                                            <img src="${img}" class="media-thumb" onclick="event.stopPropagation(); openModal('${img}', 'image')">
+                                        `).join('')}
+                                        ${diary.images.length > 4 ? `<div class="media-thumb" style="background: #f0e0e0; display: flex; align-items: center; justify-content: center; font-size: 1.5rem;">+${diary.images.length - 4}</div>` : ''}
+                                    </div>
+                                ` : ''}
+                                ${diary.videos && diary.videos.length > 0 ? `
+                                    <div class="diary-media-preview">
+                                        ${diary.videos.slice(0, 2).map(video => `
+                                            <video src="${video}" class="media-thumb" onclick="event.stopPropagation(); openModal('${video}', 'video')"></video>
+                                        `).join('')}
+                                    </div>
+                                ` : ''}
+                                ${diary.tags && diary.tags.length > 0 ? `
+                                    <div class="diary-tags">
+                                        ${diary.tags.map(tag => `<span class="tag">#${tag}</span>`).join('')}
+                                    </div>
+                                ` : ''}
+                            </div>
+                        `;
+                    }).join('');
+                }
+            }
+            
+            // 更新过滤标签的激活状态
+            const filterTabs = document.querySelectorAll('.filter-tab');
+            filterTabs.forEach(tab => {
+                if (tab.textContent.trim() === '全部' && emoji === '') {
+                    tab.classList.add('active');
+                } else if (tab.textContent.trim() === emoji) {
+                    tab.classList.add('active');
+                } else {
+                    tab.classList.remove('active');
+                }
+            });
+        }
+
+        function openModal(src, type) {
+            const modal = document.getElementById('mediaModal');
+            const modalContent = document.getElementById('modalContent');
+            
+            if (type === 'image') {
+                modalContent.innerHTML = `<img src="${src}">`;
+            } else {
+                modalContent.innerHTML = `<video src="${src}" controls autoplay></video>`;
+            }
+            
+            modal.classList.add('active');
+        }
+
+        function closeModal() {
+            const modal = document.getElementById('mediaModal');
+            modal.classList.remove('active');
+            document.getElementById('modalContent').innerHTML = '';
+        }
+
+        document.getElementById('mediaModal').addEventListener('click', (e) => {
+            if (e.target === e.currentTarget) {
+                closeModal();
+            }
+        });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                closeModal();
+            }
+        });
+
+        function exportDiaries() {
+            const dataToExport = {
+                diaries: diaries,
+                exportDate: new Date().toISOString(),
+                version: '1.0'
+            };
+
+            const jsonString = JSON.stringify(dataToExport, null, 2);
+            const blob = new Blob([jsonString], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `diary_backup_${new Date().toISOString().split('T')[0]}.json`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        async function handleImport(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                try {
+                    const importedData = JSON.parse(e.target.result);
+                    if (importedData.diaries && Array.isArray(importedData.diaries)) {
+                        const importedCount = importedData.diaries.length;
+                        const currentCount = diaries.length;
+                        
+                        const action = prompt(
+                            `发现 ${importedCount} 篇日记待导入\n当前已有 ${currentCount} 篇日记\n\n请选择导入方式：\n1. 覆盖所有数据\n2. 仅添加新数据（不覆盖）\n3. 取消导入\n\n请输入对应数字：`,
+                            '2'
+                        );
+
+                        if (action === '1') {
+                            // 覆盖所有数据
+                            diaries = importedData.diaries;
+                            await saveToStorage();
+                            render();
+                            alert(`数据导入成功！已覆盖为 ${importedCount} 篇日记`);
+                        } else if (action === '2') {
+                            // 仅添加新数据
+                            const existingIds = new Set(diaries.map(d => d.id));
+                            const newDiaries = importedData.diaries.filter(d => !existingIds.has(d.id));
+                            
+                            if (newDiaries.length > 0) {
+                                diaries = [...diaries, ...newDiaries];
+                                await saveToStorage();
+                                render();
+                                alert(`数据导入成功！已添加 ${newDiaries.length} 篇新日记`);
+                            } else {
+                                alert('没有新日记可添加，所有日记已存在');
+                            }
+                        } else if (action === '3') {
+                            // 取消导入
+                            alert('导入已取消');
+                        } else {
+                            alert('输入无效，请重新选择');
+                        }
+                    } else {
+                        alert('导入文件格式不正确，请检查文件是否为有效的日记备份文件。');
+                    }
+                } catch (error) {
+                    alert('导入文件解析失败，请检查文件格式是否正确。');
+                }
+            };
+            reader.readAsText(file);
+            event.target.value = '';
+        }
+
+        async function setupAutoBackup() {
+            try {
+                // 检查是否已经启用了自动备份
+                if (autoBackupEnabled && backupFilePath && backupFileHandle) {
+                    // 已经启用，直接执行一次备份
+                    await saveToStorage();
+                    alert('自动备份已启用，正在执行备份...');
+                    return;
+                }
+
+                // 如果已经有文件句柄，直接使用
+                if (backupFileHandle) {
+                    autoBackupEnabled = true;
+                    // 立即执行一次备份
+                    await saveToStorage();
+                    // 更新界面状态
+                    showBackupStatus();
+                    alert('自动备份已启用！每次修改日记时都会自动更新备份文件。');
+                } else {
+                    // 检查是否支持 File System Access API
+                    if ('showSaveFilePicker' in window) {
+                        // 使用现代文件系统 API
+                        const options = {
+                            suggestedName: backupFilePath,
+                            types: [
+                                { accept: { 'application/json': ['.json'] } }
+                            ],
+                            excludeAcceptAllOption: true
+                        };
+
+                        backupFileHandle = await window.showSaveFilePicker(options);
+                        backupFilePath = backupFileHandle.name;
+                        autoBackupEnabled = true;
+
+                        // 立即执行一次备份
+                        await saveToStorage();
+
+                        // 更新界面状态
+                        showBackupStatus();
+                        alert('自动备份已启用！每次修改日记时都会自动更新备份文件。');
+                    } else {
+                        // 降级方案：使用传统下载方式
+                        autoBackupEnabled = true;
+                        backupFilePath = `diary_backup_${new Date().toISOString().split('T')[0]}.json`;
+
+                        // 立即执行一次备份
+                        updateAutoBackupFallback();
+
+                        // 更新界面状态
+                        showBackupStatus();
+                        alert('自动备份已启用！每次修改日记时都会自动生成备份文件。');
+                    }
+                }
+            } catch (error) {
+                console.error('设置自动备份失败:', error);
+                if (error.name !== 'AbortError') {
+                    alert('设置自动备份失败，请重试');
+                }
+            }
+        }
+
+        async function updateAutoBackup() {
+            // 直接调用 saveToStorage 函数，确保自动备份文件和本地文件名一致
+            await saveToStorage();
+        }
+
+        function updateAutoBackupFallback() {
+            try {
+                const dataToBackup = {
+                    diaries: diaries,
+                    lastBackup: new Date().toISOString(),
+                    version: '1.0'
+                };
+
+                const jsonString = JSON.stringify(dataToBackup, null, 2);
+                const blob = new Blob([jsonString], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = backupFilePath;
+                a.style.display = 'none';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => {
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }, 100);
+            } catch (error) {
+                console.error('自动备份失败:', error);
+            }
+        }
+
+        function disableAutoBackup() {
+            autoBackupEnabled = false;
+            backupFilePath = '';
+            backupFileHandle = null;
+            localStorage.setItem('autoBackupEnabled', 'false');
+            localStorage.setItem('backupFilePath', '');
+            document.getElementById('backupStatus').style.display = 'none';
+            alert('自动备份已关闭');
+        }
+
+        function showBackupStatus() {
+            if (autoBackupEnabled && backupFilePath) {
+                const statusElement = document.getElementById('backupStatus');
+                const statusText = document.getElementById('backupStatusText');
+                statusText.textContent = `自动备份已启用 (${backupFilePath})`;
+                statusElement.style.display = 'block';
+            }
+        }
+
+        // 页面加载时检查并显示备份状态
+        document.addEventListener('DOMContentLoaded', function() {
+            showBackupStatus();
+            // 显示加载文件的提示
+            const app = document.getElementById('app');
+            app.innerHTML = `
+                <div class="empty-state">
+                    <div class="icon">📖</div>
+                    <p>欢迎使用小可爱日记本！</p>
+                    <p>请选择一个本地文件来存储您的日记数据</p>
+                    <button class="btn" onclick="loadFromLocalFile()">📁 选择文件</button>
+                </div>
+            `;
+        });
+
+        render();
+    </script>
+</body>
+</html>

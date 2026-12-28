@@ -1,0 +1,12 @@
+# 本地日记备份与隐私数据（绝不提交到公开仓库）
+diary_data*.json
+diary_backup*.json
+*.backup.json
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/

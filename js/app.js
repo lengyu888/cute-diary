@@ -1,0 +1,1998 @@
+import {
+  COMPRESS_THRESHOLD_BYTES,
+  MOODS,
+  WEATHER_OPTIONS,
+  escapeHtml,
+  formatDate,
+  formatDuration,
+  formatFileSize,
+  formatTime,
+  generateId,
+  getMoodByEmoji,
+  getWeatherByEmoji,
+  normalizeDateQuery,
+  toLocalDateTimeInput
+} from './constants.js';
+import {
+  applyImportedData,
+  buildBackupPayload,
+  clearBackupHandle,
+  deleteDiaryRecord,
+  deleteMediaRecords,
+  gcOrphanMedia,
+  getAllDiaries,
+  getMediaRecord,
+  getMeta,
+  getSavedBackupHandle,
+  getStorageEstimate,
+  isFileSystemAccessSupported,
+  parseBackupData,
+  pickBackupFile,
+  saveDiaryRecord,
+  saveMediaRecord,
+  setMeta,
+  verifyHandlePermission,
+  writeBackupToHandle
+} from './storage.js';
+import {
+  compressVideoWithAudio,
+  extractVideoMetadata,
+  getMediaObjectUrl,
+  prepareMediaFromFile,
+  registerTempObjectUrl,
+  revokeMediaObjectUrl
+} from './media.js';
+
+// ==================== 全局状态 ====================
+const state = {
+  diaries: [],
+  currentView: 'list', // 'list' | 'editor' | 'view'
+  activeDiaryId: null,
+  searchQuery: '',
+  moodFilter: '',
+  tagFilter: '',
+  sortOrder: 'desc', // 'desc' | 'asc'
+
+  // 设置与同步状态
+  autoCompressVideo: false,
+  autoSyncEnabled: false,
+  backupFileHandle: null,
+  backupFileName: '',
+  backupPermissionGranted: false,
+  lastSyncAt: null,
+  syncInProgress: false,
+
+  // 编辑器临时状态
+  editorDraft: null,
+  editorMedia: [], // { id, type, name, size, mimeType, duration, isNew, compressed }
+  editorPendingRecords: new Map(), // id -> mediaRecord（尚未保存进 DB 的新媒体）
+  editorRemovedIds: new Set(),
+  editorDirty: false,
+
+  // 上传队列（严格串行）
+  uploadQueue: [], // { queueId, file, name, size, status, progress, error, controller }
+  queueProcessing: false,
+  compressingMediaId: null,
+
+  // 灯箱状态
+  lightboxItems: [],
+  lightboxIndex: 0
+};
+
+let activeDialogResolver = null;
+let toastSeq = 0;
+
+// ==================== 提示与对话框 ====================
+function showToast(message, type = 'info', duration = 3200) {
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  toastSeq += 1;
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  el.dataset.id = String(toastSeq);
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.25s ease';
+    setTimeout(() => el.remove(), 260);
+  }, duration);
+}
+
+function showDialog({ title = '提示', message = '', buttons = [] }) {
+  return new Promise((resolve) => {
+    if (activeDialogResolver) {
+      activeDialogResolver(null);
+      activeDialogResolver = null;
+    }
+    const modal = document.getElementById('confirmModal');
+    const titleEl = document.getElementById('confirmModalTitle');
+    const msgEl = document.getElementById('confirmModalMessage');
+    const actionsEl = document.getElementById('confirmModalActions');
+
+    titleEl.textContent = title;
+    msgEl.textContent = message;
+    actionsEl.innerHTML = '';
+
+    const finish = (value) => {
+      modal.classList.remove('active');
+      activeDialogResolver = null;
+      resolve(value);
+    };
+
+    activeDialogResolver = finish;
+
+    buttons.forEach((btn) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `btn btn-sm ${btn.variant || 'btn-soft'}`;
+      button.textContent = btn.label;
+      button.addEventListener('click', () => finish(btn.value));
+      actionsEl.appendChild(button);
+    });
+
+    modal.classList.add('active');
+  });
+}
+
+function confirmAction({ title = '确认操作', message, confirmLabel = '确定', cancelLabel = '取消', danger = false }) {
+  return showDialog({
+    title,
+    message,
+    buttons: [
+      { label: cancelLabel, value: false, variant: 'btn-soft' },
+      { label: confirmLabel, value: true, variant: danger ? 'btn-danger' : 'btn-primary' }
+    ]
+  });
+}
+
+// ==================== 初始化 ====================
+async function initApp() {
+  bindGlobalEvents();
+  registerServiceWorker();
+
+  try {
+    const [diaries, autoCompress, autoSync, lastSyncAt, sortOrder, savedBackup] = await Promise.all([
+      getAllDiaries(),
+      getMeta('autoCompressVideo', false),
+      getMeta('autoSyncEnabled', false),
+      getMeta('lastSyncAt', null),
+      getMeta('sortOrder', 'desc'),
+      getSavedBackupHandle()
+    ]);
+
+    state.diaries = diaries;
+    state.autoCompressVideo = Boolean(autoCompress);
+    state.autoSyncEnabled = Boolean(autoSync);
+    state.lastSyncAt = lastSyncAt;
+    state.sortOrder = sortOrder === 'asc' ? 'asc' : 'desc';
+    state.backupFileHandle = savedBackup.handle;
+    state.backupFileName = savedBackup.name || '';
+
+    if (state.backupFileHandle) {
+      state.backupPermissionGranted = await verifyHandlePermission(state.backupFileHandle, false);
+    }
+
+    updateSyncIndicator();
+    render();
+  } catch (err) {
+    console.error('初始化失败:', err);
+    const app = document.getElementById('app');
+    app.innerHTML = `
+      <div class="empty-state">
+        <div class="icon">😥</div>
+        <h2>本地存储初始化失败</h2>
+        <p>${escapeHtml(err.message || '请尝试使用新版 Chrome / Edge / Safari 浏览器，并关闭无痕模式后重试。')}</p>
+        <div class="empty-actions">
+          <button class="btn btn-primary" type="button" onclick="location.reload()">🔄 重新加载</button>
+        </div>
+      </div>
+    `;
+  }
+}
+
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  const isLocalhost = ['localhost', '127.0.0.1'].includes(location.hostname);
+  if (location.protocol === 'https:' || isLocalhost) {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('Service Worker 注册失败:', err);
+    });
+  }
+}
+
+function bindGlobalEvents() {
+  document.getElementById('brandHome').addEventListener('click', () => navigateHome());
+  document.getElementById('brandHome').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      navigateHome();
+    }
+  });
+  document.getElementById('headerNewBtn').addEventListener('click', () => startNewDiary());
+  document.getElementById('openHelpBtn').addEventListener('click', () => {
+    document.getElementById('helpModal').classList.add('active');
+  });
+  document.getElementById('openBackupBtn').addEventListener('click', () => openBackupModal());
+
+  // 隐藏导入 input 监听器（清空 value 支持重复选择同一文件）
+  const importInput = document.getElementById('importInput');
+  importInput.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) handleImportFile(file);
+  });
+
+  // 灯箱事件
+  document.getElementById('lightboxClose').addEventListener('click', closeLightbox);
+  document.getElementById('lightboxPrev').addEventListener('click', () => stepLightbox(-1));
+  document.getElementById('lightboxNext').addEventListener('click', () => stepLightbox(1));
+  document.getElementById('mediaModal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) closeLightbox();
+  });
+
+  // 通用弹窗关闭
+  document.querySelectorAll('[data-close-modal]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.getElementById(btn.dataset.closeModal)?.classList.remove('active');
+    });
+  });
+
+  document.getElementById('helpModal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.classList.remove('active');
+  });
+
+  document.getElementById('backupModal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) e.currentTarget.classList.remove('active');
+  });
+
+  document.getElementById('confirmCloseBtn').addEventListener('click', () => {
+    if (activeDialogResolver) activeDialogResolver(null);
+  });
+
+  document.getElementById('confirmModal').addEventListener('click', (e) => {
+    if (e.target === e.currentTarget && activeDialogResolver) activeDialogResolver(null);
+  });
+
+  // 键盘快捷键
+  document.addEventListener('keydown', (e) => {
+    const lightbox = document.getElementById('mediaModal');
+    if (lightbox.classList.contains('active')) {
+      if (e.key === 'Escape') closeLightbox();
+      if (e.key === 'ArrowLeft') stepLightbox(-1);
+      if (e.key === 'ArrowRight') stepLightbox(1);
+      return;
+    }
+    if (e.key === 'Escape') {
+      const helpModal = document.getElementById('helpModal');
+      const backupModal = document.getElementById('backupModal');
+      if (helpModal.classList.contains('active')) {
+        helpModal.classList.remove('active');
+      } else if (backupModal.classList.contains('active')) {
+        backupModal.classList.remove('active');
+      } else if (activeDialogResolver) {
+        activeDialogResolver(null);
+      }
+    }
+  });
+
+  // 上传中关闭页面提醒
+  window.addEventListener('beforeunload', (e) => {
+    if (state.queueProcessing || state.compressingMediaId) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+}
+
+function updateSyncIndicator() {
+  const dot = document.getElementById('headerSyncDot');
+  const footerText = document.getElementById('footerSyncText');
+  if (!dot || !footerText) return;
+
+  if (state.backupFileHandle && state.autoSyncEnabled) {
+    dot.hidden = false;
+    dot.classList.toggle('warning', !state.backupPermissionGranted);
+    if (state.backupPermissionGranted) {
+      footerText.textContent = `已自动同步至 ${state.backupFileName || '本地文件'}`;
+    } else {
+      footerText.textContent = `同步待授权：${state.backupFileName || '本地文件'}`;
+    }
+  } else {
+    dot.hidden = true;
+    footerText.textContent = state.lastSyncAt
+      ? `上次备份：${formatDate(state.lastSyncAt)} ${formatTime(state.lastSyncAt)}`
+      : '随时可导出 JSON 备份';
+  }
+}
+
+async function maybeAutoSync() {
+  if (!state.autoSyncEnabled || !state.backupFileHandle || state.syncInProgress) return;
+  if (!state.backupPermissionGranted) {
+    state.backupPermissionGranted = await verifyHandlePermission(state.backupFileHandle, false);
+    if (!state.backupPermissionGranted) {
+      updateSyncIndicator();
+      showToast('本地备份文件需要重新授权，可在「备份同步」中一键恢复', 'warning', 4200);
+      return;
+    }
+  }
+
+  state.syncInProgress = true;
+  try {
+    const payload = await buildBackupPayload({ diaries: state.diaries, includeMedia: true });
+    const now = await writeBackupToHandle(state.backupFileHandle, payload);
+    state.lastSyncAt = now;
+    updateSyncIndicator();
+  } catch (err) {
+    console.warn('自动同步失败:', err);
+    if (err.code === 'PERMISSION_REQUIRED') {
+      state.backupPermissionGranted = false;
+      updateSyncIndicator();
+    }
+    showToast(`自动同步未完成：${err.message}`, 'warning', 4000);
+  } finally {
+    state.syncInProgress = false;
+  }
+}
+
+// ==================== 路由与导航 ====================
+async function confirmLeaveEditorIfDirty() {
+  if (state.currentView !== 'editor') return true;
+  if (state.queueProcessing || state.compressingMediaId) {
+    const ok = await confirmAction({
+      title: '正在处理媒体',
+      message: '当前还有视频或图片正在处理/压缩，离开会取消未完成的任务。确定要离开吗？',
+      confirmLabel: '取消并离开',
+      danger: true
+    });
+    if (!ok) return false;
+    cancelAllUploadTasks();
+  } else if (state.editorDirty) {
+    const ok = await confirmAction({
+      title: '尚未保存',
+      message: '这篇日记还有未保存的修改，确定要放弃并返回吗？',
+      confirmLabel: '放弃修改',
+      cancelLabel: '继续编辑',
+      danger: true
+    });
+    if (!ok) return false;
+  }
+  cleanupEditorTempMedia();
+  return true;
+}
+
+function cleanupEditorTempMedia() {
+  state.editorPendingRecords.forEach((_, id) => revokeMediaObjectUrl(id));
+  state.editorPendingRecords.clear();
+  state.editorRemovedIds.clear();
+  state.editorMedia = [];
+  state.editorDraft = null;
+  state.editorDirty = false;
+  state.uploadQueue = [];
+}
+
+async function navigateHome() {
+  if (!(await confirmLeaveEditorIfDirty())) return;
+  state.currentView = 'list';
+  state.activeDiaryId = null;
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function startNewDiary() {
+  if (!(await confirmLeaveEditorIfDirty())) return;
+  state.activeDiaryId = null;
+  state.editorDraft = {
+    title: '',
+    content: '',
+    mood: '',
+    weather: '',
+    tags: [],
+    date: new Date().toISOString()
+  };
+  state.editorMedia = [];
+  state.editorPendingRecords.clear();
+  state.editorRemovedIds.clear();
+  state.editorDirty = false;
+  state.uploadQueue = [];
+  state.currentView = 'editor';
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openDiaryView(id) {
+  const diary = state.diaries.find((d) => d.id === id);
+  if (!diary) return;
+  state.activeDiaryId = id;
+  state.currentView = 'view';
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openDiaryEditor(id) {
+  const diary = state.diaries.find((d) => d.id === id);
+  if (!diary) return;
+  state.activeDiaryId = id;
+  state.editorDraft = {
+    title: diary.title || '',
+    content: diary.content || '',
+    mood: diary.mood || '',
+    weather: diary.weather || '',
+    tags: [...(diary.tags || [])],
+    date: diary.date || new Date().toISOString()
+  };
+  state.editorMedia = (diary.media || []).map((m) => ({ ...m, isNew: false }));
+  state.editorPendingRecords.clear();
+  state.editorRemovedIds.clear();
+  state.editorDirty = false;
+  state.uploadQueue = [];
+  state.currentView = 'editor';
+  render();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// ==================== 筛选与统计 ====================
+function getFilteredDiaries() {
+  const query = state.searchQuery.trim().toLowerCase();
+  const normalizedQuery = normalizeDateQuery(query);
+
+  const list = state.diaries.filter((diary) => {
+    const matchMood = !state.moodFilter || diary.mood === state.moodFilter;
+    const matchTag = !state.tagFilter || (diary.tags || []).includes(state.tagFilter);
+    if (!matchMood || !matchTag) return false;
+    if (!query) return true;
+
+    const title = (diary.title || '').toLowerCase();
+    const content = (diary.content || '').toLowerCase();
+    const dateStr = formatDate(diary.date).toLowerCase();
+    const tagsMatch = (diary.tags || []).some((t) => t.toLowerCase().includes(query));
+    return title.includes(query) || content.includes(query) || dateStr.includes(normalizedQuery) || tagsMatch;
+  });
+
+  list.sort((a, b) => {
+    const diff = new Date(b.date).getTime() - new Date(a.date).getTime();
+    return state.sortOrder === 'desc' ? diff : -diff;
+  });
+
+  return list;
+}
+
+function computeStats() {
+  const totalDiaries = state.diaries.length;
+  let totalImages = 0;
+  let totalVideos = 0;
+  const moodCounts = {};
+
+  state.diaries.forEach((d) => {
+    (d.media || []).forEach((m) => {
+      if (m.type === 'video') totalVideos += 1;
+      else totalImages += 1;
+    });
+    if (d.mood) moodCounts[d.mood] = (moodCounts[d.mood] || 0) + 1;
+  });
+
+  const topEntry = Object.entries(moodCounts).sort((a, b) => b[1] - a[1])[0];
+  return {
+    totalDiaries,
+    totalImages,
+    totalVideos,
+    topMood: topEntry ? topEntry[0] : '😊'
+  };
+}
+
+function updateHeaderStats() {
+  const el = document.getElementById('headerStatsInline');
+  if (!el) return;
+  const stats = computeStats();
+  if (stats.totalDiaries === 0) {
+    el.textContent = '记录每一天的细碎温柔';
+    return;
+  }
+  const parts = [`${stats.totalDiaries} 篇`];
+  if (stats.totalImages > 0) parts.push(`${stats.totalImages} 图`);
+  if (stats.totalVideos > 0) parts.push(`${stats.totalVideos} 视频`);
+  el.textContent = `已珍藏 ${parts.join(' · ')}`;
+}
+
+// ==================== 主渲染 ====================
+function render() {
+  updateHeaderStats();
+  const app = document.getElementById('app');
+  if (state.currentView === 'list') {
+    renderListView(app);
+  } else if (state.currentView === 'editor') {
+    renderEditorView(app);
+  } else if (state.currentView === 'view') {
+    renderDetailView(app);
+  }
+}
+
+function getDateParts(dateStr) {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) {
+    return { year: '', month: '', day: '--', weekday: '', yearMonthKey: 'unknown', yearMonthLabel: '未知日期' };
+  }
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return {
+    year,
+    month,
+    day,
+    weekday: weekdays[d.getDay()],
+    yearMonthKey: `${year}-${month}`,
+    yearMonthLabel: `${year}年 ${Number(month)}月`
+  };
+}
+
+// -------------------- 列表视图 --------------------
+function renderListView(container) {
+  updateHeaderStats();
+
+  container.innerHTML = `
+    <section class="toolbar-strip">
+      <div class="search-row">
+        <div class="search-box">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input type="text" id="searchInput" placeholder="搜索标题、正文、日期或标签…" value="${escapeHtml(state.searchQuery)}">
+          <button type="button" class="search-clear" id="searchClearBtn" aria-label="清除搜索" ${state.searchQuery ? '' : 'hidden'}>×</button>
+        </div>
+        <button type="button" class="btn btn-paper btn-sm" id="sortToggleBtn" title="切换排序顺序">
+          <span aria-hidden="true">${state.sortOrder === 'desc' ? '↓' : '↑'}</span>
+          <span class="sort-label-text">${state.sortOrder === 'desc' ? '最新' : '最早'}</span>
+        </button>
+      </div>
+      <div class="filter-tabs" id="moodFilterTabs">
+        <button type="button" class="filter-tab ${state.moodFilter === '' ? 'active' : ''}" data-mood="">全部</button>
+        ${MOODS.map((m) => `
+          <button type="button" class="filter-tab ${state.moodFilter === m.emoji ? 'active' : ''}" data-mood="${escapeHtml(m.emoji)}" title="${escapeHtml(m.label)}">
+            ${escapeHtml(m.emoji)} ${escapeHtml(m.label)}
+          </button>
+        `).join('')}
+      </div>
+      <div id="activeFiltersBar"></div>
+    </section>
+
+    <section class="diary-list" id="diaryListContainer"></section>
+  `;
+
+  const searchInput = document.getElementById('searchInput');
+  const searchClearBtn = document.getElementById('searchClearBtn');
+  searchInput.addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    searchClearBtn.hidden = !state.searchQuery;
+    updateDiaryListDOM();
+  });
+  searchClearBtn.addEventListener('click', () => {
+    state.searchQuery = '';
+    searchInput.value = '';
+    searchClearBtn.hidden = true;
+    searchInput.focus();
+    updateDiaryListDOM();
+  });
+
+  document.getElementById('sortToggleBtn').addEventListener('click', async () => {
+    state.sortOrder = state.sortOrder === 'desc' ? 'asc' : 'desc';
+    await setMeta('sortOrder', state.sortOrder).catch(() => {});
+    document.getElementById('sortToggleBtn').innerHTML = `
+      <span aria-hidden="true">${state.sortOrder === 'desc' ? '↓' : '↑'}</span>
+      <span class="sort-label-text">${state.sortOrder === 'desc' ? '最新' : '最早'}</span>
+    `;
+    updateDiaryListDOM();
+  });
+
+  document.getElementById('moodFilterTabs').addEventListener('click', (e) => {
+    const tab = e.target.closest('.filter-tab');
+    if (!tab) return;
+    state.moodFilter = tab.dataset.mood || '';
+    document.querySelectorAll('#moodFilterTabs .filter-tab').forEach((el) => {
+      el.classList.toggle('active', el.dataset.mood === state.moodFilter);
+    });
+    updateDiaryListDOM();
+  });
+
+  updateDiaryListDOM();
+}
+
+function updateActiveFiltersBar() {
+  const bar = document.getElementById('activeFiltersBar');
+  if (!bar) return;
+  if (!state.tagFilter) {
+    bar.innerHTML = '';
+    return;
+  }
+  bar.innerHTML = `
+    <div class="active-filters-bar">
+      <span>当前筛选：</span>
+      <span class="active-filter-chip">
+        #${escapeHtml(state.tagFilter)}
+        <button type="button" id="clearTagFilterBtn" aria-label="清除标签筛选">×</button>
+      </span>
+    </div>
+  `;
+  document.getElementById('clearTagFilterBtn')?.addEventListener('click', () => {
+    state.tagFilter = '';
+    updateDiaryListDOM();
+  });
+}
+
+function updateDiaryListDOM() {
+  const listEl = document.getElementById('diaryListContainer');
+  if (!listEl) return;
+
+  updateActiveFiltersBar();
+  const filtered = getFilteredDiaries();
+
+  if (filtered.length === 0) {
+    if (state.diaries.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-sheet">
+          <svg class="empty-doodle" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+            <rect x="24" y="20" width="72" height="82" rx="12" fill="#fff1f5" stroke="#e9648a" stroke-width="2.5" stroke-dasharray="6 4"/>
+            <line x1="38" y1="44" x2="82" y2="44" stroke="#f0b6c7" stroke-width="2.5" stroke-linecap="round"/>
+            <line x1="38" y1="58" x2="74" y2="58" stroke="#f0b6c7" stroke-width="2.5" stroke-linecap="round"/>
+            <line x1="38" y1="72" x2="64" y2="72" stroke="#f0b6c7" stroke-width="2.5" stroke-linecap="round"/>
+            <path d="M76 70 L94 52 L102 60 L84 78 L73 81 Z" fill="#fff1cc" stroke="#d49f47" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="32" cy="30" r="3.5" fill="#e9648a"/>
+            <circle cx="88" cy="90" r="3" fill="#ffd1dc"/>
+          </svg>
+          <h2>翻开手账的第一页</h2>
+          <p>无需先选文件，现在就能记下今天的温度、照片与声音，内容只留在你的设备本地。</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-strawberry btn-lg" id="emptyWriteBtn">✎ 写下第一篇</button>
+            <button type="button" class="btn btn-secondary" id="emptyImportBtn">导入旧备份</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('emptyWriteBtn')?.addEventListener('click', startNewDiary);
+      document.getElementById('emptyImportBtn')?.addEventListener('click', () => {
+        document.getElementById('importInput').click();
+      });
+    } else {
+      listEl.innerHTML = `
+        <div class="empty-sheet">
+          <h2>没有找到匹配的日记</h2>
+          <p>试试换个关键词，或者清空当前的心情与标签筛选。</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-paper" id="resetFiltersBtn">重置筛选</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('resetFiltersBtn')?.addEventListener('click', () => {
+        state.searchQuery = '';
+        state.moodFilter = '';
+        state.tagFilter = '';
+        render();
+      });
+    }
+    return;
+  }
+
+  // 按年月分组渲染手账时间线
+  const groups = [];
+  const groupMap = new Map();
+  filtered.forEach((diary) => {
+    const parts = getDateParts(diary.date);
+    if (!groupMap.has(parts.yearMonthKey)) {
+      const group = { key: parts.yearMonthKey, label: parts.yearMonthLabel, items: [] };
+      groupMap.set(parts.yearMonthKey, group);
+      groups.push(group);
+    }
+    groupMap.get(parts.yearMonthKey).items.push({ diary, parts });
+  });
+
+  listEl.innerHTML = groups.map((group) => `
+    <div class="month-group">
+      <div class="month-heading">
+        <span class="month-label">${escapeHtml(group.label)}</span>
+        <span class="month-rule"></span>
+        <span class="month-count">${group.items.length} 篇</span>
+      </div>
+      <div class="timeline-entries">
+        ${group.items.map(({ diary, parts }) => {
+          const mood = getMoodByEmoji(diary.mood);
+          const weather = getWeatherByEmoji(diary.weather);
+          const preview = (diary.content || '').slice(0, 140);
+          const media = diary.media || [];
+          const shownMedia = media.slice(0, 4);
+          const extraCount = media.length - shownMedia.length;
+          const timeText = formatTime(diary.date);
+
+          return `
+            <div class="entry-row">
+              <div class="date-stamp" aria-hidden="true">
+                <div class="stamp-day">${escapeHtml(parts.day)}</div>
+                <div class="stamp-weekday">${escapeHtml(parts.weekday)}</div>
+                ${timeText ? `<div class="stamp-time">${escapeHtml(timeText)}</div>` : ''}
+                ${mood || weather ? `
+                  <div class="stamp-emojis">
+                    ${mood ? `<span title="${escapeHtml(mood.label)}">${escapeHtml(mood.emoji)}</span>` : ''}
+                    ${weather ? `<span title="${escapeHtml(weather.label)}">${escapeHtml(weather.emoji)}</span>` : ''}
+                  </div>
+                ` : ''}
+              </div>
+
+              <article class="diary-card" data-diary-id="${escapeHtml(diary.id)}" tabindex="0" role="button">
+                <div class="mobile-meta-line">
+                  <span class="mobile-date-text">${escapeHtml(parts.day)}日 ${escapeHtml(parts.weekday)} ${escapeHtml(timeText)}</span>
+                  <span>
+                    ${mood ? `<span title="${escapeHtml(mood.label)}">${escapeHtml(mood.emoji)}</span>` : ''}
+                    ${weather ? `<span title="${escapeHtml(weather.label)}">${escapeHtml(weather.emoji)}</span>` : ''}
+                  </span>
+                </div>
+                <h3 class="diary-title">${escapeHtml(diary.title || '无标题日记')}</h3>
+                <p class="diary-preview">${escapeHtml(preview || '这一天还没有写下文字…')}</p>
+                ${shownMedia.length > 0 ? `
+                  <div class="polaroid-strip">
+                    ${shownMedia.map((m, idx) => `
+                      <div class="polaroid-thumb" data-preview-diary="${escapeHtml(diary.id)}" data-preview-index="${idx}" title="${escapeHtml(m.name || '点击预览')}">
+                        <div class="polaroid-frame">
+                          ${m.type === 'video' ? `
+                            <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name || '视频缩略图')}" hidden>
+                            <span class="thumb-video-placeholder" data-fallback-id="${escapeHtml(m.id)}">🎬</span>
+                            <span class="video-badge">
+                              <span>▶</span>
+                              <span>${escapeHtml(m.duration ? formatDuration(m.duration) : '视频')}</span>
+                            </span>
+                          ` : `
+                            <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name || '日记照片')}" loading="lazy">
+                          `}
+                        </div>
+                      </div>
+                    `).join('')}
+                    ${extraCount > 0 ? `<div class="polaroid-more">+${extraCount}</div>` : ''}
+                  </div>
+                ` : ''}
+                ${diary.tags && diary.tags.length > 0 ? `
+                  <div class="diary-tags">
+                    ${diary.tags.map((tag) => `<button type="button" class="tag" data-filter-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</button>`).join('')}
+                  </div>
+                ` : ''}
+              </article>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `).join('');
+
+  // 卡片点击 & 标签筛选 & 缩略图灯箱
+  listEl.querySelectorAll('.diary-card').forEach((card) => {
+    const id = card.dataset.diaryId;
+    card.addEventListener('click', (e) => {
+      const tagBtn = e.target.closest('[data-filter-tag]');
+      if (tagBtn) {
+        e.stopPropagation();
+        state.tagFilter = tagBtn.dataset.filterTag;
+        updateDiaryListDOM();
+        return;
+      }
+      const thumb = e.target.closest('[data-preview-diary]');
+      if (thumb) {
+        e.stopPropagation();
+        const dId = thumb.dataset.previewDiary;
+        const idx = Number(thumb.dataset.previewIndex) || 0;
+        const d = state.diaries.find((item) => item.id === dId);
+        if (d) openLightbox(d.media || [], idx);
+        return;
+      }
+      openDiaryView(id);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.target === card && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        openDiaryView(id);
+      }
+    });
+  });
+
+  hydrateThumbnails(listEl);
+}
+
+async function hydrateThumbnails(rootEl) {
+  const imgs = rootEl.querySelectorAll('img[data-thumb-id]');
+  for (const img of imgs) {
+    if (!img.isConnected) return;
+    const id = img.dataset.thumbId;
+    const pendingRec = state.editorPendingRecords.get(id) || null;
+    try {
+      const url = await getMediaObjectUrl(id, { thumb: true, record: pendingRec });
+      if (!img.isConnected) continue;
+      if (url) {
+        img.src = url;
+        img.hidden = false;
+        const fallback = rootEl.querySelector(`[data-fallback-id="${CSS.escape(id)}"]`);
+        if (fallback) fallback.hidden = true;
+      }
+    } catch {
+      // 保留占位图
+    }
+  }
+}
+
+// -------------------- 编辑器视图 --------------------
+function renderEditorView(container) {
+  const isEdit = Boolean(state.activeDiaryId);
+  const draft = state.editorDraft;
+
+  container.innerHTML = `
+    <section class="panel-card">
+      <div class="panel-topbar">
+        <h2>${isEdit ? '✏️ 编辑日记' : '✨ 写新日记'}</h2>
+        <div class="panel-actions">
+          <button type="button" class="btn btn-soft btn-sm" id="editorCancelBtn">← 返回</button>
+          <button type="button" class="btn btn-primary btn-sm" id="editorSaveTopBtn">💾 保存日记</button>
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-group">
+          <label for="diaryTitle">📌 标题</label>
+          <input type="text" class="form-input" id="diaryTitle" placeholder="给这一天起个可爱的标题吧~" value="${escapeHtml(draft.title)}">
+        </div>
+        <div class="form-group">
+          <label for="diaryDate">🗓️ 日期时间</label>
+          <input type="datetime-local" class="form-input" id="diaryDate" value="${escapeHtml(toLocalDateTimeInput(draft.date))}">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>💭 心情</label>
+        <div class="emoji-grid" id="moodSelector">
+          ${MOODS.map((m) => `
+            <button type="button" class="emoji-option ${draft.mood === m.emoji ? 'selected' : ''}" data-emoji="${escapeHtml(m.emoji)}">
+              <span class="em">${escapeHtml(m.emoji)}</span>
+              <span class="lbl">${escapeHtml(m.label)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>🌤️ 天气</label>
+        <div class="emoji-grid" id="weatherSelector">
+          ${WEATHER_OPTIONS.map((w) => `
+            <button type="button" class="emoji-option ${draft.weather === w.emoji ? 'selected' : ''}" data-emoji="${escapeHtml(w.emoji)}">
+              <span class="em">${escapeHtml(w.emoji)}</span>
+              <span class="lbl">${escapeHtml(w.label)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-group">
+        <div class="form-label-row">
+          <label for="diaryContent">📝 内容</label>
+          <span class="char-counter" id="charCounter">${(draft.content || '').length} 字</span>
+        </div>
+        <textarea class="form-input" id="diaryContent" placeholder="今天发生了什么有趣的事情呢？">${escapeHtml(draft.content)}</textarea>
+      </div>
+
+      <div class="form-group">
+        <label for="tagInputInline">🏷️ 标签</label>
+        <div class="tag-editor" id="tagEditor">
+          <span id="tagPillsContainer"></span>
+          <input type="text" id="tagInputInline" class="tag-input-inline" placeholder="输入标签按回车或逗号添加…">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <div class="form-label-row">
+          <label>📷 照片与视频</label>
+          <label class="toggle-chip" title="关闭则直接原画保存，随时可单独点视频「压缩」">
+            <input type="checkbox" id="autoCompressToggle" ${state.autoCompressVideo ? 'checked' : ''}>
+            <span>大视频自动压缩（≥15MB，保留音轨）</span>
+          </label>
+        </div>
+
+        <!-- 独立的 file input：永不被进度条销毁，每次选择后立即清空 value -->
+        <input type="file" id="mediaFileInput" accept="image/*,video/*" multiple hidden>
+
+        <div class="file-upload-area" id="uploadDropzone" role="button" tabindex="0">
+          <div class="icon">📸</div>
+          <p class="upload-title">点击或拖拽上传照片、视频</p>
+          <p class="upload-hint">支持多选并发队列处理 · 保留原画与视频音轨 · 同文件可重复选择</p>
+        </div>
+
+        <!-- 独立上传队列容器 -->
+        <div class="upload-queue" id="uploadQueueContainer"></div>
+
+        <!-- 已添加媒体网格 -->
+        <div class="uploaded-files" id="uploadedFilesContainer"></div>
+      </div>
+
+      <div class="form-actions">
+        <button type="button" class="btn btn-soft" id="editorCancelBottomBtn">取消</button>
+        <button type="button" class="btn btn-primary btn-lg" id="editorSaveBtn">💾 保存这篇日记</button>
+      </div>
+    </section>
+  `;
+
+  // 绑定表单输入
+  const titleEl = document.getElementById('diaryTitle');
+  const dateEl = document.getElementById('diaryDate');
+  const contentEl = document.getElementById('diaryContent');
+  const charCounter = document.getElementById('charCounter');
+
+  titleEl.addEventListener('input', () => {
+    draft.title = titleEl.value;
+    state.editorDirty = true;
+  });
+
+  dateEl.addEventListener('change', () => {
+    const parsed = new Date(dateEl.value);
+    if (!Number.isNaN(parsed.getTime())) {
+      draft.date = parsed.toISOString();
+      state.editorDirty = true;
+    }
+  });
+
+  contentEl.addEventListener('input', () => {
+    draft.content = contentEl.value;
+    charCounter.textContent = `${contentEl.value.length} 字`;
+    state.editorDirty = true;
+  });
+
+  // 心情/天气（再次点击可取消选中）
+  document.getElementById('moodSelector').addEventListener('click', (e) => {
+    const btn = e.target.closest('.emoji-option');
+    if (!btn) return;
+    const emoji = btn.dataset.emoji;
+    draft.mood = draft.mood === emoji ? '' : emoji;
+    state.editorDirty = true;
+    document.querySelectorAll('#moodSelector .emoji-option').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.emoji === draft.mood);
+    });
+  });
+
+  document.getElementById('weatherSelector').addEventListener('click', (e) => {
+    const btn = e.target.closest('.emoji-option');
+    if (!btn) return;
+    const emoji = btn.dataset.emoji;
+    draft.weather = draft.weather === emoji ? '' : emoji;
+    state.editorDirty = true;
+    document.querySelectorAll('#weatherSelector .emoji-option').forEach((el) => {
+      el.classList.toggle('selected', el.dataset.emoji === draft.weather);
+    });
+  });
+
+  // 标签输入
+  const tagInput = document.getElementById('tagInputInline');
+  const addTagsFromText = (raw) => {
+    const parts = raw.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+    let added = false;
+    parts.forEach((tag) => {
+      if (!draft.tags.includes(tag)) {
+        draft.tags.push(tag);
+        added = true;
+      }
+    });
+    if (added) {
+      state.editorDirty = true;
+      renderEditorTags();
+    }
+  };
+
+  tagInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
+      e.preventDefault();
+      if (tagInput.value.trim()) {
+        addTagsFromText(tagInput.value);
+        tagInput.value = '';
+      }
+    } else if (e.key === 'Backspace' && tagInput.value === '' && draft.tags.length > 0) {
+      draft.tags.pop();
+      state.editorDirty = true;
+      renderEditorTags();
+    }
+  });
+  tagInput.addEventListener('blur', () => {
+    if (tagInput.value.trim()) {
+      addTagsFromText(tagInput.value);
+      tagInput.value = '';
+    }
+  });
+  document.getElementById('tagEditor').addEventListener('click', (e) => {
+    if (e.target.id === 'tagEditor') tagInput.focus();
+  });
+
+  renderEditorTags();
+
+  // 自动压缩开关
+  document.getElementById('autoCompressToggle').addEventListener('change', async (e) => {
+    state.autoCompressVideo = e.target.checked;
+    await setMeta('autoCompressVideo', state.autoCompressVideo).catch(() => {});
+    showToast(
+      state.autoCompressVideo ? '已开启大视频自动压缩（保留音轨）' : '已切换为默认保存原视频',
+      'info',
+      2200
+    );
+  });
+
+  // 独立 fileInput 与拖拽上传
+  const fileInput = document.getElementById('mediaFileInput');
+  const dropzone = document.getElementById('uploadDropzone');
+
+  dropzone.addEventListener('click', () => fileInput.click());
+  dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput.click();
+    }
+  });
+
+  dropzone.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    dropzone.classList.add('drag-over');
+  });
+  dropzone.addEventListener('dragleave', () => dropzone.classList.remove('drag-over'));
+  dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dropzone.classList.remove('drag-over');
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) enqueueMediaFiles(files);
+  });
+
+  fileInput.addEventListener('change', (e) => {
+    const files = Array.from(e.target.files || []);
+    // 关键修复：立刻清空 value，保证同一个文件可以再次选择
+    e.target.value = '';
+    if (files.length > 0) enqueueMediaFiles(files);
+  });
+
+  // 取消与保存
+  document.getElementById('editorCancelBtn').addEventListener('click', navigateHome);
+  document.getElementById('editorCancelBottomBtn').addEventListener('click', navigateHome);
+  document.getElementById('editorSaveTopBtn').addEventListener('click', saveCurrentDiary);
+  document.getElementById('editorSaveBtn').addEventListener('click', saveCurrentDiary);
+
+  renderUploadQueue();
+  renderEditorMedia();
+}
+
+function renderEditorTags() {
+  const container = document.getElementById('tagPillsContainer');
+  if (!container || !state.editorDraft) return;
+  container.style.display = 'contents';
+  container.innerHTML = state.editorDraft.tags.map((tag, idx) => `
+    <span class="tag-pill">
+      #${escapeHtml(tag)}
+      <button type="button" data-remove-tag="${idx}" aria-label="删除标签 ${escapeHtml(tag)}">×</button>
+    </span>
+  `).join('');
+
+  container.querySelectorAll('[data-remove-tag]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.removeTag);
+      state.editorDraft.tags.splice(idx, 1);
+      state.editorDirty = true;
+      renderEditorTags();
+    });
+  });
+}
+
+// ==================== 串行上传队列 ====================
+function enqueueMediaFiles(files) {
+  let accepted = 0;
+  files.forEach((file) => {
+    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+      showToast(`已跳过不支持的文件：${file.name}`, 'warning');
+      return;
+    }
+    state.uploadQueue.push({
+      queueId: generateId('q'),
+      file,
+      name: file.name,
+      size: file.size,
+      status: 'pending', // 'pending' | 'processing' | 'done' | 'error' | 'canceled'
+      progress: 0,
+      error: '',
+      controller: null
+    });
+    accepted += 1;
+  });
+
+  if (accepted === 0) return;
+  state.editorDirty = true;
+  renderUploadQueue();
+  processUploadQueue();
+}
+
+async function processUploadQueue() {
+  if (state.queueProcessing) return;
+  state.queueProcessing = true;
+
+  try {
+    while (true) {
+      const next = state.uploadQueue.find((item) => item.status === 'pending');
+      if (!next) break;
+
+      next.status = 'processing';
+      next.progress = 0;
+      next.error = '';
+      next.controller = new AbortController();
+      renderUploadQueue();
+
+      try {
+        const record = await prepareMediaFromFile(next.file, {
+          autoCompress: state.autoCompressVideo,
+          compressThreshold: COMPRESS_THRESHOLD_BYTES,
+          signal: next.controller.signal,
+          onProgress: (pct) => {
+            next.progress = pct;
+            updateQueueItemDOM(next);
+          }
+        });
+
+        // 提前注册预览 ObjectURL
+        registerTempObjectUrl(`${record.id}:full`, record.blob);
+        if (record.thumbBlob) {
+          registerTempObjectUrl(`${record.id}:thumb`, record.thumbBlob);
+        }
+
+        state.editorPendingRecords.set(record.id, record);
+        state.editorMedia.push({
+          id: record.id,
+          type: record.type,
+          name: record.name,
+          size: record.size,
+          mimeType: record.mimeType,
+          duration: record.duration,
+          compressed: record.compressed,
+          isNew: true
+        });
+        state.editorDirty = true;
+
+        next.status = 'done';
+        next.progress = 100;
+        if (record.audioWarning) {
+          showToast(`${next.name}：${record.audioWarning}`, 'warning', 4000);
+        } else if (record.compressed) {
+          showToast(`视频已压缩并保留音轨：${formatFileSize(next.size)} → ${formatFileSize(record.size)}`, 'success');
+        }
+        renderEditorMedia();
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          next.status = 'canceled';
+          next.error = '已取消';
+        } else {
+          console.error('处理文件失败:', err);
+          next.status = 'error';
+          next.error = err.message || '处理失败';
+          showToast(`上传失败：${next.name}（${next.error}）`, 'error', 4000);
+        }
+      } finally {
+        next.controller = null;
+        renderUploadQueue();
+      }
+    }
+  } finally {
+    state.queueProcessing = false;
+    // 自动清理已完成的队列条目，保持界面清爽
+    setTimeout(() => {
+      if (!state.queueProcessing && state.currentView === 'editor') {
+        state.uploadQueue = state.uploadQueue.filter((item) => item.status === 'error');
+        renderUploadQueue();
+      }
+    }, 1800);
+  }
+}
+
+function cancelAllUploadTasks() {
+  state.uploadQueue.forEach((item) => {
+    if (item.status === 'pending') item.status = 'canceled';
+    if (item.status === 'processing' && item.controller) {
+      item.controller.abort();
+    }
+  });
+}
+
+function updateQueueItemDOM(item) {
+  const el = document.querySelector(`[data-queue-id="${CSS.escape(item.queueId)}"]`);
+  if (!el) return;
+  const statusEl = el.querySelector('.queue-status');
+  const barEl = el.querySelector('.progress-bar');
+  if (statusEl && item.status === 'processing') {
+    const isVideo = item.file.type.startsWith('video/');
+    const label = isVideo && state.autoCompressVideo && item.size >= COMPRESS_THRESHOLD_BYTES
+      ? `压缩中 ${item.progress}%`
+      : `处理中 ${item.progress}%`;
+    statusEl.textContent = label;
+  }
+  if (barEl) barEl.style.width = `${item.progress}%`;
+}
+
+function renderUploadQueue() {
+  const container = document.getElementById('uploadQueueContainer');
+  if (!container) return;
+
+  if (state.uploadQueue.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+
+  container.innerHTML = state.uploadQueue.map((item) => {
+    const isVideo = item.file.type.startsWith('video/');
+    let statusText = '等待中';
+    let statusClass = '';
+    if (item.status === 'processing') {
+      statusText = isVideo && state.autoCompressVideo && item.size >= COMPRESS_THRESHOLD_BYTES
+        ? `压缩中 ${item.progress}%`
+        : `处理中 ${item.progress}%`;
+    } else if (item.status === 'done') {
+      statusText = '已完成 ✓';
+      statusClass = 'done';
+    } else if (item.status === 'error') {
+      statusText = `失败：${item.error}`;
+      statusClass = 'error';
+    } else if (item.status === 'canceled') {
+      statusText = '已取消';
+    }
+
+    return `
+      <div class="queue-item" data-queue-id="${escapeHtml(item.queueId)}">
+        <div class="queue-item-top">
+          <span class="queue-name" title="${escapeHtml(item.name)}">${isVideo ? '🎬' : '🖼️'} ${escapeHtml(item.name)} (${escapeHtml(formatFileSize(item.size))})</span>
+          <span class="queue-status ${statusClass}">${escapeHtml(statusText)}</span>
+          <div class="queue-actions">
+            ${item.status === 'processing' || item.status === 'pending' ? `
+              <button type="button" class="mini-btn" data-cancel-queue="${escapeHtml(item.queueId)}">取消</button>
+            ` : ''}
+            ${item.status === 'error' ? `
+              <button type="button" class="mini-btn" data-retry-queue="${escapeHtml(item.queueId)}">重试</button>
+              <button type="button" class="mini-btn" data-dismiss-queue="${escapeHtml(item.queueId)}">关闭</button>
+            ` : ''}
+          </div>
+        </div>
+        ${item.status === 'processing' || item.status === 'pending' ? `
+          <div class="progress-track">
+            <div class="progress-bar" style="width: ${item.progress}%"></div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('[data-cancel-queue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = state.uploadQueue.find((i) => i.queueId === btn.dataset.cancelQueue);
+      if (!target) return;
+      if (target.status === 'pending') {
+        target.status = 'canceled';
+        renderUploadQueue();
+      } else if (target.controller) {
+        target.controller.abort();
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-retry-queue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = state.uploadQueue.find((i) => i.queueId === btn.dataset.retryQueue);
+      if (!target) return;
+      target.status = 'pending';
+      target.progress = 0;
+      target.error = '';
+      renderUploadQueue();
+      processUploadQueue();
+    });
+  });
+
+  container.querySelectorAll('[data-dismiss-queue]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.uploadQueue = state.uploadQueue.filter((i) => i.queueId !== btn.dataset.dismissQueue);
+      renderUploadQueue();
+    });
+  });
+}
+
+function renderEditorMedia() {
+  const container = document.getElementById('uploadedFilesContainer');
+  if (!container) return;
+
+  if (state.editorMedia.length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+
+  container.innerHTML = state.editorMedia.map((m, idx) => {
+    const isCompressing = state.compressingMediaId === m.id;
+    return `
+      <div class="uploaded-card" data-media-card="${escapeHtml(m.id)}">
+        <div class="uploaded-preview" data-editor-preview="${idx}" title="点击预览 ${escapeHtml(m.name)}">
+          ${m.type === 'video' ? `
+            <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}" hidden>
+            <span class="thumb-video-placeholder" data-fallback-id="${escapeHtml(m.id)}">🎬</span>
+            <span class="video-badge">
+              <span>▶</span>
+              <span>${escapeHtml(m.duration ? formatDuration(m.duration) : '视频')}</span>
+            </span>
+          ` : `
+            <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}">
+          `}
+        </div>
+        <button type="button" class="uploaded-remove" data-remove-media="${idx}" aria-label="移除媒体">×</button>
+        <div class="uploaded-meta">
+          <span class="uploaded-size">${escapeHtml(formatFileSize(m.size))}${m.compressed ? ' · 已压' : ''}</span>
+          ${m.type === 'video' ? `
+            <button type="button" class="compress-inline-btn" data-compress-media="${escapeHtml(m.id)}" ${state.compressingMediaId ? 'disabled' : ''}>
+              ${isCompressing ? '压缩中…' : '压缩'}
+            </button>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('[data-remove-media]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.removeMedia);
+      const removed = state.editorMedia.splice(idx, 1)[0];
+      if (!removed) return;
+      if (state.editorPendingRecords.has(removed.id)) {
+        state.editorPendingRecords.delete(removed.id);
+        revokeMediaObjectUrl(removed.id);
+      } else {
+        state.editorRemovedIds.add(removed.id);
+      }
+      state.editorDirty = true;
+      renderEditorMedia();
+    });
+  });
+
+  container.querySelectorAll('[data-editor-preview]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const idx = Number(el.dataset.editorPreview) || 0;
+      openLightbox(state.editorMedia, idx);
+    });
+  });
+
+  container.querySelectorAll('[data-compress-media]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      compressSingleEditorVideo(btn.dataset.compressMedia);
+    });
+  });
+
+  hydrateThumbnails(container);
+}
+
+async function compressSingleEditorVideo(mediaId) {
+  if (state.compressingMediaId) return;
+  const meta = state.editorMedia.find((m) => m.id === mediaId);
+  if (!meta) return;
+
+  const sourceRecord = state.editorPendingRecords.get(mediaId) || await getMediaRecord(mediaId);
+  if (!sourceRecord || !sourceRecord.blob) {
+    showToast('未找到原视频数据', 'error');
+    return;
+  }
+
+  state.compressingMediaId = mediaId;
+  renderEditorMedia();
+
+  const btn = document.querySelector(`[data-compress-media="${CSS.escape(mediaId)}"]`);
+  try {
+    const result = await compressVideoWithAudio(sourceRecord.blob, {
+      onProgress: (pct) => {
+        if (btn) btn.textContent = `${pct}%`;
+      }
+    });
+
+    if (result.blob.size >= sourceRecord.blob.size) {
+      showToast('压缩后体积未减小，已保留原视频', 'info');
+      return;
+    }
+
+    const newMeta = await extractVideoMetadata(result.blob);
+    const oldSize = sourceRecord.blob.size;
+    const ext = result.mimeType.includes('mp4') ? 'mp4' : 'webm';
+    const newName = (sourceRecord.name || 'video').replace(/\.[^.]+$/, '') + `_compressed.${ext}`;
+
+    const newRecord = {
+      id: meta.isNew ? mediaId : generateId('vid'),
+      blob: result.blob,
+      thumbBlob: newMeta.thumbBlob || sourceRecord.thumbBlob || null,
+      type: 'video',
+      mimeType: result.mimeType,
+      name: newName,
+      size: result.blob.size,
+      duration: newMeta.duration || sourceRecord.duration || null,
+      createdAt: new Date().toISOString()
+    };
+
+    if (!meta.isNew) {
+      state.editorRemovedIds.add(mediaId);
+    } else {
+      revokeMediaObjectUrl(mediaId);
+    }
+
+    registerTempObjectUrl(`${newRecord.id}:full`, newRecord.blob);
+    if (newRecord.thumbBlob) {
+      registerTempObjectUrl(`${newRecord.id}:thumb`, newRecord.thumbBlob);
+    }
+
+    state.editorPendingRecords.set(newRecord.id, newRecord);
+    meta.id = newRecord.id;
+    meta.name = newRecord.name;
+    meta.size = newRecord.size;
+    meta.mimeType = newRecord.mimeType;
+    meta.duration = newRecord.duration;
+    meta.compressed = true;
+    meta.isNew = true;
+    state.editorDirty = true;
+
+    if (result.audioWarning) {
+      showToast(`已压缩（${formatFileSize(oldSize)} → ${formatFileSize(newRecord.size)}），注意：${result.audioWarning}`, 'warning', 4500);
+    } else {
+      showToast(`压缩完成（保留音轨）：${formatFileSize(oldSize)} → ${formatFileSize(newRecord.size)}`, 'success');
+    }
+  } catch (err) {
+    console.error('手动压缩失败:', err);
+    showToast(`压缩失败：${err.message}`, 'error', 4000);
+  } finally {
+    state.compressingMediaId = null;
+    renderEditorMedia();
+  }
+}
+
+async function saveCurrentDiary() {
+  if (state.queueProcessing || state.compressingMediaId) {
+    showToast('请等待当前照片或视频处理完成后再保存哦～', 'warning');
+    return;
+  }
+
+  const tagInput = document.getElementById('tagInputInline');
+  if (tagInput && tagInput.value.trim()) {
+    tagInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean).forEach((t) => {
+      if (!state.editorDraft.tags.includes(t)) state.editorDraft.tags.push(t);
+    });
+    tagInput.value = '';
+  }
+
+  const draft = state.editorDraft;
+  const now = new Date().toISOString();
+  const existing = state.activeDiaryId
+    ? state.diaries.find((d) => d.id === state.activeDiaryId)
+    : null;
+
+  const diaryRecord = {
+    id: existing ? existing.id : generateId('diary'),
+    title: draft.title.trim(),
+    content: draft.content.trim(),
+    mood: draft.mood,
+    weather: draft.weather,
+    tags: [...draft.tags],
+    date: draft.date || now,
+    createdAt: existing ? (existing.createdAt || existing.date) : now,
+    updatedAt: now,
+    media: state.editorMedia.map((m) => ({
+      id: m.id,
+      type: m.type,
+      name: m.name,
+      size: m.size,
+      mimeType: m.mimeType,
+      duration: m.duration || null
+    }))
+  };
+
+  if (!diaryRecord.title && !diaryRecord.content && diaryRecord.media.length === 0) {
+    showToast('写点标题、内容或传张照片再保存吧～', 'warning');
+    return;
+  }
+
+  try {
+    // 先保存新上传的媒体 Blob
+    for (const [, rec] of state.editorPendingRecords.entries()) {
+      await saveMediaRecord({
+        id: rec.id,
+        blob: rec.blob,
+        thumbBlob: rec.thumbBlob || null,
+        type: rec.type,
+        mimeType: rec.mimeType,
+        name: rec.name,
+        size: rec.size,
+        duration: rec.duration || null,
+        createdAt: rec.createdAt || now
+      });
+    }
+
+    // 保存日记记录
+    await saveDiaryRecord(diaryRecord);
+
+    // 更新内存状态
+    if (existing) {
+      const idx = state.diaries.findIndex((d) => d.id === existing.id);
+      if (idx !== -1) state.diaries[idx] = diaryRecord;
+    } else {
+      state.diaries.push(diaryRecord);
+    }
+
+    // 删除本次移除的旧媒体 Blob
+    const removedIds = Array.from(state.editorRemovedIds);
+    if (removedIds.length > 0) {
+      await deleteMediaRecords(removedIds);
+      removedIds.forEach((id) => revokeMediaObjectUrl(id));
+    }
+
+    state.editorPendingRecords.clear();
+    state.editorRemovedIds.clear();
+    state.editorMedia = [];
+    state.editorDraft = null;
+    state.editorDirty = false;
+    state.activeDiaryId = null;
+    state.currentView = 'list';
+
+    showToast(existing ? '日记已更新 ✨' : '日记已保存 🌸', 'success');
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    maybeAutoSync();
+  } catch (err) {
+    console.error('保存日记失败:', err);
+    showToast(`保存失败：${err.message}`, 'error', 4500);
+  }
+}
+
+// -------------------- 详情视图 --------------------
+function renderDetailView(container) {
+  const diary = state.diaries.find((d) => d.id === state.activeDiaryId);
+  if (!diary) {
+    state.currentView = 'list';
+    renderListView(container);
+    return;
+  }
+
+  const mood = getMoodByEmoji(diary.mood);
+  const weather = getWeatherByEmoji(diary.weather);
+  const parts = getDateParts(diary.date);
+  const images = (diary.media || []).filter((m) => m.type !== 'video');
+  const videos = (diary.media || []).filter((m) => m.type === 'video');
+
+  container.innerHTML = `
+    <article class="panel-card">
+      <div class="panel-topbar">
+        <button type="button" class="btn btn-paper btn-sm" id="detailBackBtn">← 返回</button>
+        <div class="panel-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="detailEditBtn">✎ 编辑</button>
+          <button type="button" class="btn btn-danger btn-sm" id="detailDeleteBtn">删除</button>
+        </div>
+      </div>
+
+      <div class="detail-header-block">
+        <div class="detail-date-stamp" aria-hidden="true">
+          <div class="stamp-day">${escapeHtml(parts.day)}</div>
+          <div class="stamp-weekday">${escapeHtml(parts.yearMonthLabel)}</div>
+          <div class="stamp-time">${escapeHtml(parts.weekday)} ${escapeHtml(formatTime(diary.date))}</div>
+        </div>
+        <div class="detail-title-group">
+          <h1 class="view-title">${escapeHtml(diary.title || '无标题日记')}</h1>
+          <div class="view-meta">
+            ${mood ? `<span class="meta-pill">${escapeHtml(mood.emoji)} ${escapeHtml(mood.label)}</span>` : ''}
+            ${weather ? `<span class="meta-pill">${escapeHtml(weather.emoji)} ${escapeHtml(weather.label)}</span>` : ''}
+            <span class="meta-pill">${escapeHtml(formatDate(diary.date))}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="view-content">${escapeHtml(diary.content || '这一天还没有写下文字…')}</div>
+
+      ${images.length > 0 ? `
+        <div class="view-media-grid" id="detailImagesGrid">
+          ${images.map((m) => `
+            <div class="view-media-item" data-detail-media-id="${escapeHtml(m.id)}">
+              <img data-full-img-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name || '照片')}" loading="lazy">
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${videos.length > 0 ? `
+        <div class="view-media-grid" id="detailVideosGrid">
+          ${videos.map((m) => `
+            <div class="view-media-item">
+              <video data-full-video-id="${escapeHtml(m.id)}" controls playsinline preload="metadata"></video>
+              <div class="view-media-footer">
+                <span>${escapeHtml(m.name || '视频')}</span>
+                <span>${escapeHtml(formatFileSize(m.size))}${m.duration ? ` · ${escapeHtml(formatDuration(m.duration))}` : ''}</span>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${diary.tags && diary.tags.length > 0 ? `
+        <div class="diary-tags">
+          ${diary.tags.map((tag) => `<button type="button" class="tag" data-detail-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</button>`).join('')}
+        </div>
+      ` : ''}
+    </article>
+  `;
+
+  document.getElementById('detailBackBtn').addEventListener('click', navigateHome);
+  document.getElementById('detailEditBtn').addEventListener('click', () => openDiaryEditor(diary.id));
+  document.getElementById('detailDeleteBtn').addEventListener('click', () => deleteCurrentDiary(diary.id));
+
+  container.querySelectorAll('[data-detail-tag]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.tagFilter = btn.dataset.detailTag;
+      state.currentView = 'list';
+      render();
+    });
+  });
+
+  container.querySelectorAll('[data-detail-media-id]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const mId = el.dataset.detailMediaId;
+      const idx = (diary.media || []).findIndex((m) => m.id === mId);
+      openLightbox(diary.media || [], Math.max(0, idx));
+    });
+  });
+
+  hydrateDetailMedia(container);
+}
+
+async function hydrateDetailMedia(rootEl) {
+  const imgs = rootEl.querySelectorAll('img[data-full-img-id]');
+  for (const img of imgs) {
+    if (!img.isConnected) return;
+    const url = await getMediaObjectUrl(img.dataset.fullImgId, { thumb: false });
+    if (url && img.isConnected) img.src = url;
+  }
+
+  const videos = rootEl.querySelectorAll('video[data-full-video-id]');
+  for (const video of videos) {
+    if (!video.isConnected) return;
+    const id = video.dataset.fullVideoId;
+    const [fullUrl, thumbUrl] = await Promise.all([
+      getMediaObjectUrl(id, { thumb: false }),
+      getMediaObjectUrl(id, { thumb: true })
+    ]);
+    if (!video.isConnected) return;
+    if (thumbUrl) video.poster = thumbUrl;
+    if (fullUrl) video.src = fullUrl;
+  }
+}
+
+async function deleteCurrentDiary(id) {
+  const target = state.diaries.find((d) => d.id === id);
+  if (!target) return;
+
+  const ok = await confirmAction({
+    title: '删除这篇日记',
+    message: `确定要删除「${target.title || '无标题日记'}」吗？删除后无法恢复哦～`,
+    confirmLabel: '确认删除',
+    cancelLabel: '先留着',
+    danger: true
+  });
+  if (!ok) return;
+
+  try {
+    await deleteDiaryRecord(id);
+    const nextDiaries = state.diaries.filter((d) => d.id !== id);
+    const mediaIds = (target.media || []).map((m) => m.id);
+    if (mediaIds.length > 0) {
+      await deleteMediaRecords(mediaIds);
+      mediaIds.forEach((mId) => revokeMediaObjectUrl(mId));
+    }
+    await gcOrphanMedia(nextDiaries).catch(() => {});
+
+    // 只有 DB 删除成功后才更新内存状态，杜绝状态不一致
+    state.diaries = nextDiaries;
+    state.activeDiaryId = null;
+    state.currentView = 'list';
+    showToast('已删除日记', 'success');
+    render();
+    maybeAutoSync();
+  } catch (err) {
+    console.error('删除失败:', err);
+    showToast(`删除失败：${err.message}`, 'error');
+  }
+}
+
+// ==================== 灯箱预览 ====================
+async function openLightbox(items, startIndex = 0) {
+  if (!items || items.length === 0) return;
+  state.lightboxItems = items;
+  state.lightboxIndex = startIndex;
+  document.getElementById('mediaModal').classList.add('active');
+  await renderLightboxItem();
+}
+
+async function renderLightboxItem() {
+  const content = document.getElementById('modalContent');
+  const prevBtn = document.getElementById('lightboxPrev');
+  const nextBtn = document.getElementById('lightboxNext');
+  const caption = document.getElementById('lightboxCaption');
+
+  const item = state.lightboxItems[state.lightboxIndex];
+  if (!item) return;
+
+  const hasMultiple = state.lightboxItems.length > 1;
+  prevBtn.hidden = !hasMultiple;
+  nextBtn.hidden = !hasMultiple;
+  caption.textContent = `${state.lightboxIndex + 1} / ${state.lightboxItems.length} · ${item.name || ''} (${formatFileSize(item.size)})`;
+  content.innerHTML = `<div class="loading-icon" style="color:#fff;">🌸</div>`;
+
+  const pendingRec = state.editorPendingRecords.get(item.id) || null;
+  const url = await getMediaObjectUrl(item.id, { thumb: false, record: pendingRec });
+  if (!url) {
+    content.innerHTML = `<p style="color:#fff;">未能加载媒体文件</p>`;
+    return;
+  }
+
+  if (item.type === 'video') {
+    content.innerHTML = `<video src="${url}" controls autoplay playsinline></video>`;
+  } else {
+    content.innerHTML = `<img src="${url}" alt="${escapeHtml(item.name || '照片')}">`;
+  }
+}
+
+function stepLightbox(delta) {
+  const len = state.lightboxItems.length;
+  if (len <= 1) return;
+  state.lightboxIndex = (state.lightboxIndex + delta + len) % len;
+  renderLightboxItem();
+}
+
+function closeLightbox() {
+  const modal = document.getElementById('mediaModal');
+  modal.classList.remove('active');
+  document.getElementById('modalContent').innerHTML = '';
+  state.lightboxItems = [];
+}
+
+// ==================== 备份与同步面板 ====================
+async function openBackupModal() {
+  const modal = document.getElementById('backupModal');
+  const body = document.getElementById('backupModalBody');
+  modal.classList.add('active');
+
+  const estimate = await getStorageEstimate();
+  const fsSupported = isFileSystemAccessSupported();
+  const usageStr = estimate ? formatFileSize(estimate.usage) : '未知';
+  const quotaStr = estimate && estimate.quota ? formatFileSize(estimate.quota) : '未知';
+  const pct = estimate && estimate.quota ? Math.min(100, Math.max(1, Math.round((estimate.usage / estimate.quota) * 100))) : 0;
+
+  let syncLine = '尚未绑定本地自动同步文件';
+  let dotClass = 'warning';
+  if (state.backupFileHandle) {
+    if (state.backupPermissionGranted) {
+      syncLine = `已绑定：${state.backupFileName}（写入权限正常）`;
+      dotClass = '';
+    } else {
+      syncLine = `已绑定：${state.backupFileName}（需要重新授权写入）`;
+      dotClass = 'warning';
+    }
+  }
+
+  body.innerHTML = `
+    <div class="backup-section">
+      <h3>💾 本机存储空间（IndexedDB）</h3>
+      <p>已记录 <strong>${state.diaries.length}</strong> 篇日记，照片与视频以原始 Blob 安全保存在你的设备中。</p>
+      ${estimate ? `
+        <div class="storage-meter">
+          <div class="storage-meter-fill" style="width: ${pct}%"></div>
+        </div>
+        <div class="backup-note">已使用约 ${escapeHtml(usageStr)} / 可用上限约 ${escapeHtml(quotaStr)}</div>
+      ` : '<div class="backup-note">浏览器未返回具体配额信息</div>'}
+    </div>
+
+    <div class="backup-section">
+      <h3>📤 导出 JSON 备份</h3>
+      <p>导出文件完全保留日记内容，并支持在任意设备重新导入。若视频较多，也可选择轻量仅文字备份。</p>
+      <div class="backup-btn-row">
+        <button type="button" class="btn btn-primary btn-sm" id="exportFullBtn">完整导出（含照片视频）</button>
+        <button type="button" class="btn btn-soft btn-sm" id="exportTextBtn">轻量导出（仅文字）</button>
+      </div>
+    </div>
+
+    <div class="backup-section">
+      <h3>📥 导入备份文件</h3>
+      <p>自动兼容旧版 <code>dairy.html</code> 导出的 <code>diary_data.json</code> 与新版备份，照片视频会自动迁移至本地数据库。</p>
+      <div class="backup-btn-row">
+        <button type="button" class="btn btn-secondary btn-sm" id="modalImportBtn">选择 JSON 文件导入</button>
+      </div>
+    </div>
+
+    <div class="backup-section">
+      <h3>🔄 本地文件自动同步</h3>
+      ${fsSupported ? `
+        <div class="sync-status-line">
+          <span class="sync-dot ${dotClass}"></span>
+          <span>${escapeHtml(syncLine)}</span>
+        </div>
+        <div class="backup-btn-row">
+          <button type="button" class="btn btn-soft btn-sm" id="bindFileBtn">${state.backupFileHandle ? '更换同步文件' : '选择本地同步文件'}</button>
+          ${state.backupFileHandle && !state.backupPermissionGranted ? `
+            <button type="button" class="btn btn-primary btn-sm" id="grantPermBtn">重新授权并同步</button>
+          ` : ''}
+          ${state.backupFileHandle && state.backupPermissionGranted ? `
+            <button type="button" class="btn btn-secondary btn-sm" id="syncNowBtn">立即同步一次</button>
+          ` : ''}
+          ${state.backupFileHandle ? `
+            <button type="button" class="btn btn-danger btn-sm" id="unbindFileBtn">解除绑定</button>
+          ` : ''}
+        </div>
+        ${state.backupFileHandle ? `
+          <label class="toggle-chip" style="margin-top: 12px;">
+            <input type="checkbox" id="autoSyncCheckbox" ${state.autoSyncEnabled ? 'checked' : ''}>
+            <span>每次保存/删除日记时自动写入该文件</span>
+          </label>
+        ` : ''}
+      ` : `
+        <p style="margin-bottom:0;">当前浏览器不支持 File System Access API，请使用上方「导出 / 导入 JSON」进行备份，推荐使用 Chrome / Edge 开启自动文件同步。</p>
+      `}
+    </div>
+  `;
+
+  document.getElementById('exportFullBtn').addEventListener('click', () => handleExport(true));
+  document.getElementById('exportTextBtn').addEventListener('click', () => handleExport(false));
+  document.getElementById('modalImportBtn').addEventListener('click', () => {
+    document.getElementById('importInput').click();
+  });
+
+  document.getElementById('bindFileBtn')?.addEventListener('click', async () => {
+    try {
+      const handle = await pickBackupFile(`cute_diary_backup_${new Date().toISOString().split('T')[0]}.json`);
+      state.backupFileHandle = handle;
+      state.backupFileName = handle.name;
+      state.backupPermissionGranted = true;
+      state.autoSyncEnabled = true;
+      await setMeta('autoSyncEnabled', true);
+      showToast('正在写入首次备份…', 'info', 2000);
+      await maybeAutoSync();
+      showToast(`已绑定并同步至 ${handle.name}`, 'success');
+      openBackupModal();
+    } catch (err) {
+      if (err.name !== 'AbortError') showToast(`绑定失败：${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('grantPermBtn')?.addEventListener('click', async () => {
+    if (!state.backupFileHandle) return;
+    const granted = await verifyHandlePermission(state.backupFileHandle, true);
+    state.backupPermissionGranted = granted;
+    updateSyncIndicator();
+    if (granted) {
+      await maybeAutoSync();
+      showToast('已恢复写入权限并完成同步', 'success');
+    } else {
+      showToast('未获得写入权限', 'warning');
+    }
+    openBackupModal();
+  });
+
+  document.getElementById('syncNowBtn')?.addEventListener('click', async () => {
+    showToast('正在同步到本地文件…', 'info', 2000);
+    try {
+      const payload = await buildBackupPayload({ diaries: state.diaries, includeMedia: true });
+      const now = await writeBackupToHandle(state.backupFileHandle, payload);
+      state.lastSyncAt = now;
+      updateSyncIndicator();
+      showToast('同步完成 ✨', 'success');
+    } catch (err) {
+      showToast(`同步失败：${err.message}`, 'error');
+    }
+  });
+
+  document.getElementById('unbindFileBtn')?.addEventListener('click', async () => {
+    await clearBackupHandle();
+    state.backupFileHandle = null;
+    state.backupFileName = '';
+    state.backupPermissionGranted = false;
+    state.autoSyncEnabled = false;
+    updateSyncIndicator();
+    showToast('已解除本地文件绑定', 'info');
+    openBackupModal();
+  });
+
+  document.getElementById('autoSyncCheckbox')?.addEventListener('change', async (e) => {
+    state.autoSyncEnabled = e.target.checked;
+    await setMeta('autoSyncEnabled', state.autoSyncEnabled);
+    updateSyncIndicator();
+    showToast(state.autoSyncEnabled ? '已开启自动同步' : '已暂停自动同步', 'info');
+  });
+}
+
+async function handleExport(includeMedia) {
+  const btn = document.getElementById(includeMedia ? 'exportFullBtn' : 'exportTextBtn');
+  if (btn) btn.disabled = true;
+
+  try {
+    showToast(includeMedia ? '正在打包日记与媒体，请稍候…' : '正在导出文字备份…', 'info', 2200);
+    const payload = await buildBackupPayload({
+      diaries: state.diaries,
+      includeMedia,
+      onProgress: (pct) => {
+        if (btn && includeMedia) btn.textContent = `打包中 ${pct}%`;
+      }
+    });
+
+    const jsonString = JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonString], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const datePart = new Date().toISOString().split('T')[0];
+    a.href = url;
+    a.download = includeMedia ? `cute_diary_backup_${datePart}.json` : `cute_diary_text_${datePart}.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 100);
+
+    const now = new Date().toISOString();
+    state.lastSyncAt = now;
+    await setMeta('lastSyncAt', now).catch(() => {});
+    updateSyncIndicator();
+    showToast(`导出成功（${formatFileSize(blob.size)}）`, 'success');
+  } catch (err) {
+    console.error('导出失败:', err);
+    showToast(`导出失败：${err.message}`, 'error', 4500);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = includeMedia ? '完整导出（含照片视频）' : '轻量导出（仅文字）';
+    }
+  }
+}
+
+async function handleImportFile(file) {
+  try {
+    showToast('正在解析备份文件…', 'info', 2000);
+    const text = await file.text();
+    const parsed = parseBackupData(text);
+    const importedCount = parsed.diaries.length;
+    const currentCount = state.diaries.length;
+
+    const choice = await showDialog({
+      title: '📥 选择导入方式',
+      message: `在「${file.name}」中发现 ${importedCount} 篇日记（含 ${parsed.mediaRecords.length} 个媒体文件）。\n当前本机已有 ${currentCount} 篇日记。\n\n请选择导入方式：`,
+      buttons: [
+        { label: '取消', value: 'cancel', variant: 'btn-soft' },
+        { label: '仅添加新日记', value: 'merge', variant: 'btn-primary' },
+        { label: '覆盖全部数据', value: 'replace', variant: 'btn-danger' }
+      ]
+    });
+
+    if (choice !== 'merge' && choice !== 'replace') return;
+
+    if (choice === 'replace' && currentCount > 0) {
+      const doubleCheck = await confirmAction({
+        title: '确认覆盖全部数据',
+        message: '此操作会清空本机现有的所有日记和媒体，并替换为导入文件的内容。确定继续吗？',
+        confirmLabel: '确认覆盖',
+        danger: true
+      });
+      if (!doubleCheck) return;
+    }
+
+    const result = await applyImportedData({
+      diaries: parsed.diaries,
+      mediaRecords: parsed.mediaRecords,
+      mode: choice
+    });
+
+    state.diaries = result.diaries;
+    document.getElementById('backupModal').classList.remove('active');
+    state.currentView = 'list';
+    render();
+
+    if (choice === 'merge') {
+      showToast(result.addedCount > 0 ? `成功添加 ${result.addedCount} 篇新日记 ✨` : '没有新日记可添加，均已存在', 'success');
+    } else {
+      showToast(`已导入并覆盖为 ${result.diaries.length} 篇日记 ✨`, 'success');
+    }
+
+    maybeAutoSync();
+  } catch (err) {
+    console.error('导入失败:', err);
+    showToast(`导入失败：${err.message}`, 'error', 4500);
+  }
+}
+
+// 启动应用
+initApp();

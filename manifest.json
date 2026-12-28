@@ -1,0 +1,20 @@
+{
+  "name": "小可爱日记本",
+  "short_name": "小可爱日记",
+  "description": "记录每一天的美好时光，支持本地存储、照片与视频（含音轨压缩）的私密前端日记本。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffecd2",
+  "theme_color": "#ff9a9e",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

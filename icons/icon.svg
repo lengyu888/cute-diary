@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="小可爱日记本">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffecd2"/>
+      <stop offset="100%" stop-color="#fcb69f"/>
+    </linearGradient>
+    <linearGradient id="cover" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff9a9e"/>
+      <stop offset="100%" stop-color="#ff6b95"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <!-- Notebook shadow -->
+  <rect x="64" y="48" width="136" height="168" rx="22" fill="#e67a96" opacity="0.28"/>
+  <!-- Notebook body -->
+  <rect x="58" y="42" width="136" height="168" rx="22" fill="url(#cover)"/>
+  <!-- Cream spine & page edge -->
+  <rect x="174" y="54" width="14" height="144" rx="7" fill="#fff7f3" opacity="0.88"/>
+  <!-- Binding rings -->
+  <g fill="#fff7f3">
+    <rect x="48" y="68" width="24" height="12" rx="6"/>
+    <rect x="48" y="102" width="24" height="12" rx="6"/>
+    <rect x="48" y="136" width="24" height="12" rx="6"/>
+    <rect x="48" y="170" width="24" height="12" rx="6"/>
+  </g>
+  <!-- Label patch -->
+  <rect x="84" y="72" width="76" height="44" rx="14" fill="#fff9f6"/>
+  <!-- Heart inside label -->
+  <path d="M122 106 c-1.5 0 -17 -10.5 -17 -20.5 c0 -5.5 4.2 -9.5 9.2 -9.5 c3.3 0 6.2 1.8 7.8 4.4 c1.6 -2.6 4.5 -4.4 7.8 -4.4 c5 0 9.2 4 9.2 9.5 c0 10 -15.5 20.5 -17 20.5 z" fill="#ff6b95"/>
+  <!-- Cute lines -->
+  <rect x="86" y="136" width="72" height="10" rx="5" fill="#fff7f3" opacity="0.8"/>
+  <rect x="96" y="156" width="52" height="10" rx="5" fill="#fff7f3" opacity="0.65"/>
+  <!-- Sparkles -->
+  <path d="M206 38 l4 10 l10 4 l-10 4 l-4 10 l-4 -10 l-10 -4 l10 -4 z" fill="#ffffff"/>
+  <path d="M44 202 l2.5 6.5 l6.5 2.5 l-6.5 2.5 l-2.5 6.5 l-2.5 -6.5 l-6.5 -2.5 l6.5 -2.5 z" fill="#ffffff" opacity="0.9"/>
+</svg>

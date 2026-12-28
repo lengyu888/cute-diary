@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#f9e6ec">
+  <meta name="description" content="记录每一天的美好时光，支持本地存储、照片和保留音轨视频的日系手账风私密日记本。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="小可爱日记">
+  <title>小可爱日记本</title>
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon.svg">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="desk-shell">
+    <!-- 实体手账本外框 -->
+    <div class="notebook">
+      <!-- 桌面端左侧螺旋装订环 / 移动端顶部缝线 -->
+      <div class="spiral-spine" aria-hidden="true"></div>
+
+      <div class="notebook-page">
+        <header class="notebook-header">
+          <div class="brand" id="brandHome" role="button" tabindex="0" title="回到日记时间线">
+            <img src="./icons/icon.svg" alt="" class="brand-sticker" width="38" height="38">
+            <div class="brand-text">
+              <h1>小可爱日记本</h1>
+              <p class="brand-stats" id="headerStatsInline">记录每一天的细碎温柔</p>
+            </div>
+          </div>
+
+          <div class="header-actions">
+            <button class="btn btn-paper btn-sm btn-icon-round" id="openHelpBtn" type="button" title="使用说明" aria-label="使用说明">
+              <span aria-hidden="true">?</span>
+            </button>
+            <button class="btn btn-paper btn-sm" id="openBackupBtn" type="button" title="备份、导入与本地同步">
+              <span aria-hidden="true">☁️</span>
+              <span class="btn-label-desktop">备份</span>
+              <span class="sync-dot" id="headerSyncDot" hidden></span>
+            </button>
+            <button class="btn btn-strawberry btn-sm" id="headerNewBtn" type="button">
+              <span aria-hidden="true">✎</span>
+              <span>写一篇</span>
+            </button>
+          </div>
+        </header>
+
+        <main id="app" class="notebook-main">
+          <div class="loading-sheet">
+            <p>正在翻开你的手账本…</p>
+          </div>
+        </main>
+
+        <footer class="notebook-footer">
+          <span>🔒 内容仅保存在你的设备本地</span>
+          <span class="footer-sep">/</span>
+          <span id="footerSyncText">随时可导出 JSON 备份</span>
+        </footer>
+      </div>
+    </div>
+  </div>
+
+  <!-- 媒体灯箱 Modal -->
+  <div class="modal lightbox-modal" id="mediaModal" role="dialog" aria-modal="true" aria-label="媒体预览">
+    <button class="lightbox-close" id="lightboxClose" type="button" aria-label="关闭预览">×</button>
+    <button class="lightbox-nav lightbox-prev" id="lightboxPrev" type="button" aria-label="上一个" hidden>‹</button>
+    <div class="lightbox-content" id="modalContent"></div>
+    <button class="lightbox-nav lightbox-next" id="lightboxNext" type="button" aria-label="下一个" hidden>›</button>
+    <div class="lightbox-caption" id="lightboxCaption"></div>
+  </div>
+
+  <!-- 使用说明 Modal -->
+  <div class="modal dialog-modal" id="helpModal" role="dialog" aria-modal="true" aria-labelledby="helpModalTitle">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h2 id="helpModalTitle">📖 使用说明</h2>
+        <button class="icon-close-btn" data-close-modal="helpModal" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body help-body">
+        <div class="help-section">
+          <h3>🔒 隐私与数据保存</h3>
+          <p>所有文字、照片和视频都只保存在你当前设备的浏览器本地（IndexedDB），不会上传到服务器或 GitHub。更换设备或清理浏览器数据前，请先通过右上角「备份」导出 JSON 文件。</p>
+        </div>
+        <div class="help-section">
+          <h3>✎ 写日记与快速查找</h3>
+          <ul class="help-list">
+            <li>点击「写一篇」即可直接开写，支持自由修改日期与时间补记日记。</li>
+            <li>心情和天气贴纸再次点击即可取消选中。</li>
+            <li>标签输入后按 <code>Enter</code> 或逗号添加，空框按退格键删除上一个。</li>
+            <li>支持搜索标题、正文、标签和日期（如 <code>2026年12月28日</code>），也可以直接点击日记卡片上的 <code>#标签</code> 筛选。</li>
+          </ul>
+        </div>
+        <div class="help-section">
+          <h3>📸 照片与视频（保留音轨压缩）</h3>
+          <ul class="help-list">
+            <li>支持点击或拖拽多选上传，自动按队列串行处理；同一个文件可以重复选择。</li>
+            <li>视频默认原画保存，也可以开启「大视频自动压缩（≥15MB）」或单独点视频右下角「压缩」，压缩过程静音且保留音轨；若压缩后未变小，会自动保留原视频。</li>
+          </ul>
+        </div>
+        <div class="help-section">
+          <h3>☁️ 备份、迁移与自动同步</h3>
+          <ul class="help-list">
+            <li>可选择「完整导出（含照片视频）」或「轻量导出（仅文字）」。</li>
+            <li>旧版 <code>dairy.html</code> 导出的 <code>diary_data.json</code> 可直接导入，照片和视频会自动迁移到本地数据库。</li>
+            <li>在 Chrome / Edge 浏览器中，可绑定本地 JSON 文件，开启后每次保存/删除自动写入同步。</li>
+          </ul>
+        </div>
+        <div class="help-section">
+          <h3>📱 安装到桌面与快捷键</h3>
+          <ul class="help-list">
+            <li>在手机或电脑浏览器中点击「添加到主屏幕 / 安装应用」，即可像独立 App 一样离线使用。</li>
+            <li>预览照片或视频时，可用键盘 <code>←</code> / <code>→</code> 切换上一个/下一个，<code>Esc</code> 关闭预览或弹窗。</li>
+          </ul>
+        </div>
+        <div class="dialog-actions">
+          <button class="btn btn-strawberry btn-sm" data-close-modal="helpModal" type="button">知道啦</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 备份与同步 Modal -->
+  <div class="modal dialog-modal" id="backupModal" role="dialog" aria-modal="true" aria-labelledby="backupModalTitle">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h2 id="backupModalTitle">备份与同步</h2>
+        <button class="icon-close-btn" data-close-modal="backupModal" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body" id="backupModalBody"></div>
+    </div>
+  </div>
+
+  <!-- 通用确认/选择 Modal -->
+  <div class="modal dialog-modal" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+    <div class="dialog-card dialog-card-sm">
+      <div class="dialog-header">
+        <h2 id="confirmModalTitle">提示</h2>
+        <button class="icon-close-btn" id="confirmCloseBtn" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="dialog-body">
+        <p id="confirmModalMessage" class="dialog-message"></p>
+        <div class="dialog-actions" id="confirmModalActions"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 隐藏的导入文件 input -->
+  <input type="file" id="importInput" accept=".json,application/json" hidden>
+
+  <!-- Toast 提示容器 -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
