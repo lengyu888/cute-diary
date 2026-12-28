@@ -2,6 +2,9 @@
 diary_data*.json
 diary_backup*.json
 *.backup.json
+cute_diary_backup*.json
+cute_diary_text*.json
+backups/
 
 # 系统与编辑器文件
 .DS_Store

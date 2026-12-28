@@ -18,20 +18,29 @@
   <div class="desk-shell">
     <!-- 实体手账本外框 -->
     <div class="notebook">
-      <!-- 桌面端左侧螺旋装订环 / 移动端顶部缝线 -->
+      <!-- 展开时居中装订，窄屏切回单页 -->
       <div class="spiral-spine" aria-hidden="true"></div>
 
       <div class="notebook-page">
         <header class="notebook-header">
-          <div class="brand" id="brandHome" role="button" tabindex="0" title="回到日记时间线">
-            <img src="./icons/icon.svg" alt="" class="brand-sticker" width="38" height="38">
-            <div class="brand-text">
-              <h1>小可爱日记本</h1>
-              <p class="brand-stats" id="headerStatsInline">记录每一天的细碎温柔</p>
+          <div class="index-heading">
+            <div class="brand" id="brandHome" role="button" tabindex="0" title="回到日记时间线">
+              <img src="./icons/icon.svg" alt="" class="brand-sticker" width="38" height="38">
+              <div class="brand-text">
+                <h1>小可爱日记本</h1>
+                <p class="brand-stats" id="headerStatsInline">记录每一天的细碎温柔</p>
+              </div>
             </div>
+            <button class="btn btn-paper btn-sm" type="button" id="calendarToggle" aria-controls="timelinePage" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h2m4 0h2m-8 3h2"/>
+              </svg>
+              <span>月历</span>
+            </button>
           </div>
 
           <div class="header-actions">
+            <span id="pageLabel" class="page-label"></span>
             <button class="btn btn-paper btn-sm btn-icon-round" id="openHelpBtn" type="button" title="使用说明" aria-label="使用说明">
               <span aria-hidden="true">?</span>
             </button>
@@ -48,19 +57,58 @@
         </header>
 
         <main id="app" class="notebook-main">
-          <div class="loading-sheet">
-            <p>正在翻开你的手账本…</p>
-          </div>
+          <section id="timelinePage" aria-label="日记目录">
+            <div class="loading-sheet">正在翻开你的手账本…</div>
+          </section>
+          <section id="entryPage" aria-label="日记内页" hidden></section>
         </main>
 
         <footer class="notebook-footer">
-          <span>🔒 内容仅保存在你的设备本地</span>
-          <span class="footer-sep">/</span>
-          <span id="footerSyncText">随时可导出 JSON 备份</span>
+          <div class="storage-note">
+            <span>🔒 仅保存在本机</span>
+            <span class="footer-sep">/</span>
+            <span id="footerSyncText" role="status">随时可导出 JSON 备份</span>
+            <button class="btn btn-paper btn-sm" id="updateAppBtn" type="button" hidden>有新版本，点击更新</button>
+          </div>
+          <nav id="pageNav" aria-label="翻阅日记" hidden>
+            <button type="button" id="prevEntry" aria-label="上一篇日记">‹ <span>上一篇</span></button>
+            <span id="pagePosition" aria-live="polite"></span>
+            <button type="button" id="nextEntry" aria-label="下一篇日记"><span>下一篇</span> ›</button>
+          </nav>
         </footer>
       </div>
     </div>
   </div>
+
+  <!-- 空白页的小猫和手账，随应用一同离线保存 -->
+  <template id="bookDoodle">
+    <svg class="book-doodle" viewBox="0 0 360 225" fill="none" aria-hidden="true">
+      <ellipse cx="176" cy="193" rx="128" ry="11" fill="#eddad3" opacity=".64"/>
+      <g stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M98 162Q38 171 56 124C66 107 79 120 73 131Q61 150 102 143" fill="#ffdbab" stroke="#965b52"/>
+        <path d="M114 99Q99 81 112 39Q119 28 147 53Q178 42 207 53Q231 26 241 39Q256 74 245 98Q269 132 228 150H121Q91 125 114 99" fill="#fff9ed" stroke="#8a584c"/>
+        <path d="M115 71L118 48L136 60M218 59L234 47L238 70" fill="#ffb8b0"/>
+        <path d="M157 51Q157 75 170 69L174 49M181 49Q189 78 198 54" fill="#ffd092"/>
+        <g stroke="#784940">
+          <path d="M137 94Q145 103 153 94M201 94Q209 103 217 94M177 105q-6 10-12 1m12-1q6 10 12 1"/>
+          <path d="M174 101h6l-3 4z" fill="#854743"/>
+          <path d="M119 100l-15-3m15 12-14 4m130-12 15-4m-15 13 15 4" stroke-width="2"/>
+        </g>
+        <g fill="#ffb6b2"><ellipse cx="137" cy="111" rx="10" ry="5"/><ellipse cx="218" cy="111" rx="10" ry="5"/></g>
+        <path d="M76 139Q128 122 177 149Q217 124 281 139L300 190Q247 182 177 202Q111 182 56 190Z" fill="#f58ca2" stroke="#aa6266"/>
+        <path d="M83 133Q134 119 177 145Q224 118 272 133L287 181Q241 171 177 194Q119 174 69 181Z" fill="#fffdf4" stroke="#965b52"/>
+        <path d="M177 145v49" stroke="#d69f91"/>
+        <path d="M99 151q33-2 62 8m-64 3q31-2 56 6m41-8q34-11 64-10m-63 19q24-8 45-9" stroke="#ecc2bf" stroke-width="2"/>
+        <path d="M219 183l4 21 7-6 9 3-5-21" fill="#ff89a2" stroke="#ba6a75" stroke-width="2"/>
+        <path d="M119 129c-2-15 28-15 27 4-1 18-29 15-27-4zm90 4c-2-19 28-19 28-4 2 19-27 22-28 4z" fill="#fff9ed" stroke="#925c53"/>
+        <path d="M148 25c-10-11-20-1-16 8l16 11 14-15c3-9-8-14-14-4" transform="translate(29 -5) rotate(7 148 25)" fill="#ff91aa" stroke="#d36a84" stroke-width="2"/>
+        <g fill="#ffe493" stroke="#dfaa51" stroke-width="2">
+          <path d="M68 57q3 15 14 16-12 1-14 16-2-15-14-16 12-1 14-16zM281 81q2 12 12 14-10 2-12 14-2-12-12-14 10-2 12-14z"/>
+        </g>
+        <path d="M269 43l8-9m1 21 12-5M89 101l-7-4" stroke="#ee92a2"/>
+      </g>
+    </svg>
+  </template>
 
   <!-- 媒体灯箱 Modal -->
   <div class="modal lightbox-modal" id="mediaModal" role="dialog" aria-modal="true" aria-label="媒体预览">
@@ -86,6 +134,7 @@
         <div class="help-section">
           <h3>✎ 写日记与快速查找</h3>
           <ul class="help-list">
+            <li>宽屏时左页是目录，右页可阅读或编辑。点击「月历」可按日期翻阅，点空白日期可直接补记。窄屏时自动切换为单页。</li>
             <li>点击「写一篇」即可直接开写，支持自由修改日期与时间补记日记。</li>
             <li>心情和天气贴纸再次点击即可取消选中。</li>
             <li>标签输入后按 <code>Enter</code> 或逗号添加，空框按退格键删除上一个。</li>
@@ -104,7 +153,9 @@
           <ul class="help-list">
             <li>可选择「完整导出（含照片视频）」或「轻量导出（仅文字）」。</li>
             <li>旧版 <code>dairy.html</code> 导出的 <code>diary_data.json</code> 可直接导入，照片和视频会自动迁移到本地数据库。</li>
-            <li>在 Chrome / Edge 浏览器中，可绑定本地 JSON 文件，开启后每次保存/删除自动写入同步。</li>
+            <li>合并导入会保留本机正文，补回缺失的附件。轻量备份不包含照片和视频，请妥善保存对应的完整备份。</li>
+            <li>覆盖导入前可先下载安全备份。若有待恢复的附件，请先合并原完整备份。</li>
+            <li>支持文件绑定的浏览器可自动写入本地 JSON 文件。请等到页脚显示“已同步”再关闭，写入失败可在备份面板重试。</li>
           </ul>
         </div>
         <div class="help-section">

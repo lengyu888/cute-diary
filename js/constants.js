@@ -102,7 +102,9 @@ export function dataUrlToBlob(dataUrl) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) {
     throw new Error('无效的 DataURL 数据');
   }
-  const commaIdx = dataUrl.indexOf(',');
+  // MediaRecorder 的 MIME 参数可能包含逗号（如 codecs=vp9,opus）。
+  const marker = dataUrl.search(/;base64,/i);
+  const commaIdx = marker < 0 ? dataUrl.indexOf(',') : marker + ';base64'.length;
   if (commaIdx === -1) throw new Error('DataURL 格式错误');
   const header = dataUrl.slice(5, commaIdx);
   const body = dataUrl.slice(commaIdx + 1);

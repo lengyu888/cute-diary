@@ -1,60 +1,52 @@
-const CACHE_NAME = 'cute-diary-v5';
-const APP_ASSETS = [
-  './',
-  './index.html',
-  './styles.css',
-  './manifest.json',
-  './icons/icon.svg',
-  './js/constants.js',
-  './js/storage.js',
-  './js/media.js',
-  './js/app.js'
-];
+// 修改应用资源时递增版本号。每个 Pages 子目录只管理自己的缓存。
+const PREFIX = 'cute-diary:' + self.registration.scope + ':';
+const CACHE_NAME = PREFIX + 'v2.1.2';
+const ASSETS = new Set([
+  './', './index.html', './styles.css', './manifest.json', './icons/icon.svg',
+  './js/constants.js', './js/storage.js', './js/backup.js', './js/media.js', './js/app.js'
+].map(path => new URL(path, self.registration.scope).href));
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_ASSETS))
-      .then(() => self.skipWaiting())
-  );
+self.addEventListener('install', event => {
+  // 整组更新成功才启用，保留旧版本直到用户点击更新或关闭所有页面。
+  event.waitUntil(caches.open(CACHE_NAME).then(cache =>
+    cache.addAll([...ASSETS].map(url => new Request(url, { cache: 'reload' })))
+  ));
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
-      ))
-      .then(() => self.clients.claim())
-  );
+self.addEventListener('message', event => {
+  if (event.data === 'activate-update') event.waitUntil(self.skipWaiting());
 });
 
-self.addEventListener('fetch', (event) => {
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key.startsWith(PREFIX) && key !== CACHE_NAME) await caches.delete(key);
+      // 旧版使用固定名称。仅当其中的所有资源均属于当前应用时才回收。
+      if (/^cute-diary-v[1-5]$/.test(key)) {
+        const entries = await (await caches.open(key)).keys();
+        if (entries.length && entries.every(req => ASSETS.has(req.url))) await caches.delete(key);
+      }
+    }
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', event => {
   const { request } = event;
   if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+  url.search = '';
+  if (!ASSETS.has(url.href)) return;
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => cached || (request.mode === 'navigate' ? caches.match('./index.html') : undefined));
-
-      // 对导航和核心静态资源优先网络更新，失败回退缓存，兼顾离线可用与更新及时
-      if (cached) {
-        return networkFetch.then((res) => res || cached).catch(() => cached);
-      }
-      return networkFetch;
-    })
-  );
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(url.href);
+    if (cached) return cached;
+    try {
+      return await fetch(request);
+    } catch (err) {
+      if (request.mode !== 'navigate') throw err;
+      return (await cache.match(new URL('index.html', self.registration.scope).href)) || Response.error();
+    }
+  })());
 });
