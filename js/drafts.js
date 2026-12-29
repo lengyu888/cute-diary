@@ -1,0 +1,113 @@
+import { generateId } from './constants.js';
+import { draftCount, getMediaRecord, writeDraft } from './storage.js';
+
+export async function updateDraftNotice() {
+  const notice = document.getElementById('draftNotice');
+  const count = await draftCount();
+  notice.hidden = count === 0;
+  notice.textContent = '待续写 ' + count + ' 篇';
+  return count;
+}
+
+// 每个编辑器使用独立 ID。按序写入，避免较慢的加密操作覆盖新内容。
+export function createDraftSession(state, toast) {
+  let current = null, timer;
+  let queue = Promise.resolve();
+  let sequence = 0, saved = 0;
+
+  function status(message) {
+    const el = document.getElementById('draftStatus');
+    if (el) el.textContent = message;
+  }
+
+  function changed() {
+    if (!state.editorDraft) return;
+    current ??= { id: generateId('draft'), stamp: null };
+    state.editorDirty = true;
+    sequence++;
+    status('正在编辑…');
+    clearTimeout(timer);
+    timer = setTimeout(flush, 1200);
+  }
+
+  async function flush() {
+    clearTimeout(timer);
+    if (!current || !state.editorDirty || state.saving || sequence === saved) return true;
+    const session = current;
+    const version = sequence;
+    const draft = {
+      time: Date.now(), original: state.editorOriginal,
+      fields: structuredClone(state.editorDraft), media: structuredClone(state.editorMedia),
+      tagInput: document.getElementById('tagInputInline')?.value || '',
+      records: [...state.editorPendingRecords.values()]
+    };
+    queue = queue.then(async () => {
+      if (session !== current || saved >= version) return true;
+      try {
+        session.stamp = await writeDraft(session.id, draft, session.stamp);
+      } catch (err) {
+        if (err.code !== 'DRAFT_CONFLICT') throw err;
+        session.id = generateId('draft');
+        session.stamp = await writeDraft(session.id, draft, null);
+        toast('另一页改过这份草稿，当前内容已保存为独立草稿', 'info');
+      }
+      saved = version;
+      if (sequence === saved) status('草稿已保存在本机');
+      return true;
+    }).catch(err => {
+      status('草稿未保存，请及时保存日记');
+      toast('草稿保存失败：' + err.message, 'warning');
+      return false;
+    });
+    return queue;
+  }
+
+  async function settle() {
+    clearTimeout(timer);
+    await queue;
+    return current?.stamp ? { ...current } : null;
+  }
+
+  async function discard() {
+    const draft = await settle();
+    if (draft) await writeDraft(draft.id, null, draft.stamp);
+  }
+
+  function clear() {
+    clearTimeout(timer);
+    current = null;
+    sequence = saved = 0;
+    updateDraftNotice().catch(() => {});
+  }
+
+  async function restore(row) {
+    const live = state.diaries.find(d => d.id === row.original?.id);
+    const conflict = row.original && JSON.stringify(row.original) !== JSON.stringify(live);
+    const pending = new Map(row.records.map(rec => [rec.id, rec]));
+    const media = [];
+    for (const ref of row.media) {
+      if (conflict && !pending.has(ref.id)) {
+        const rec = await getMediaRecord(ref.id);
+        if (!rec) {
+          toast('原日记的部分附件已不在本机，已恢复剩余内容', 'warning');
+          continue;
+        }
+        const id = generateId('media');
+        media.push({ ...ref, id, isNew: true });
+        pending.set(id, { ...rec, id });
+      } else media.push(ref);
+    }
+    if (conflict) toast('原日记已变化，草稿将另存为新日记', 'warning');
+    current = { id: row.id, stamp: row.stamp };
+    state.editorOriginal = conflict ? null : row.original;
+    state.activeDiaryId = state.editorOriginal?.id ?? null;
+    state.editorDraft = row.fields;
+    state.editorMedia = media;
+    state.editorPendingRecords = pending;
+    state.editorDirty = true;
+    state.currentView = 'editor';
+    sequence = saved = 1;
+  }
+
+  return { changed, flush, settle, discard, clear, restore, needsSave: () => sequence !== saved };
+}

@@ -42,7 +42,7 @@ function mediaMeta(item, source) {
 }
 
 // 兼容 dairy.html 的内嵌媒体、旧 v2 轻量备份及完整备份。在开启写事务之前完成解码。
-export function parseBackupData(rawJson) {
+export function parseBackupData(rawJson, archiveFiles = null) {
   const data = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
   check(Array.isArray(data?.diaries), '缺少 diaries 数组');
   check(data.format === undefined || data.format === 'cute-diary-backup', '无法识别的格式');
@@ -58,12 +58,13 @@ export function parseBackupData(rawJson) {
     const id = validId(item?.id);
     check(!records.has(id), '媒体 ID 重复');
     const type = item.type || (item.dataUrl?.startsWith('data:video/') ? 'video' : 'image');
-    const blob = decode(item.dataUrl, type);
+    const blob = archiveFiles ? archiveFiles.get(item.path) : decode(item.dataUrl, type);
+    check(blob?.size && (blob.type.startsWith(type + '/') || blob.type === 'application/octet-stream'), '附件内容无效');
     check(!item.size || item.size === blob.size, '媒体大小与备份记录不一致');
     const meta = mediaMeta({ ...item, id, type, size: blob.size, mimeType: item.mimeType || blob.type });
     records.set(id, {
       ...meta, blob,
-      thumbBlob: item.thumbDataUrl ? decode(item.thumbDataUrl, 'image') : null,
+      thumbBlob: archiveFiles ? archiveFiles.get(item.thumbPath) || null : item.thumbDataUrl ? decode(item.thumbDataUrl, 'image') : null,
       createdAt: validDate(item.createdAt ?? new Date().toISOString())
     });
     return meta;
@@ -100,6 +101,8 @@ export function parseBackupData(rawJson) {
     check(new Set([...ids, ...pending]).size === ids.length + pending.length, '同一日记中媒体引用重复');
     ids.forEach(key => referenced.add(key));
     return {
+      ...(raw.favorite === true ? { favorite: true } : {}),
+      ...(raw.pinned === true ? { pinned: true } : {}),
       id, date, title: raw.title || '', content: raw.content || '',
       mood: raw.mood || '', weather: raw.weather || '',
       tags: array(raw.tags, 'tags').map(t => String(t).trim()).filter(Boolean),

@@ -31,6 +31,429 @@ async function write(page, title, withImage = false) {
 }
 
 const cases = {
+  async damagedMedia(page) {
+    await write(page,'with photo',true);
+    const result = await page.evaluate(async () => {
+      const db = await import('./js/storage.js');
+      const { exportArchive, readBackup } = await import('./js/archive.js');
+      const original = await db.buildBackupPayload();
+      await db.changePassword(null,'private journal');
+      const conn = await new Promise(resolve => {
+        const req = indexedDB.open('CuteDiaryDB');
+        req.onsuccess = () => resolve(req.result);
+      });
+      const tx = conn.transaction('media','readwrite');
+      const store = tx.objectStore('media');
+      const request = store.get(original.media[0].id);
+      request.onsuccess = () => {
+        const row = request.result;
+        row.parts[0] = row.parts[0].slice(0,-1);
+        store.put(row);
+      };
+      await new Promise(resolve => { tx.oncomplete = resolve; });
+      conn.close();
+      const before = await db.checkMediaIntegrity();
+      let blocked = false;
+      try { await exportArchive(); } catch { blocked = true; }
+      const { blob } = await exportArchive({allowPartial:true});
+      const partial = await readBackup(blob,() => 'private journal');
+      await db.applyImportedData(db.parseBackupData(original));
+      const after = await db.checkMediaIntegrity();
+      return [before.missing, blocked, partial.incomplete, partial.diaries[0].pendingMedia.length, after.missing];
+    });
+    assert.deepEqual(result,[1,true,true,1,0]);
+  },
+
+  async idleLock(page,url,ctx) {
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await page.evaluate(async () => {
+      const db = await import('./js/storage.js');
+      await db.setMeta('idleMinutes',1);
+      await db.changePassword(null,'my password');
+    });
+    await ctx.setOffline(true);
+    await page.reload();
+    const enter = async () => {
+      await page.fill('#passwordValue','my password');
+      await page.click('#passwordSubmit');
+      await page.waitForSelector('#passwordDialog', {state:'hidden'});
+    };
+    await enter();
+    await page.click('#headerNewBtn');
+    await page.fill('#diaryTitle','sleeping');
+    await page.setInputFiles('#mediaFileInput', {
+      name: 'private.png', mimeType: 'image/png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    });
+    await page.waitForSelector('#uploadedFilesContainer img[src]');
+    await page.waitForFunction(() => document.querySelector('#draftStatus').textContent.includes('已保存'));
+    await page.fill('#diaryContent','after the last autosave');
+    await page.evaluate(() => {
+      const time = Date.now();
+      Date.now = () => time + 61000;
+      window.dispatchEvent(new Event('focus'));
+    });
+    await page.getByText('解锁日记本',{exact:true}).waitFor();
+    assert.equal(await page.locator('#diaryContent').count(),0);
+    await enter();
+    await page.click('#draftNotice');
+    await page.click('[data-resume]');
+    await page.waitForSelector('#uploadedFilesContainer img[src]');
+    assert.equal(await page.inputValue('#diaryContent'),'after the last autosave');
+    await page.click('#editorSaveBtn');
+    await page.waitForSelector('#detailImagesGrid img[src]');
+    await page.click('#detailDeleteBtn');
+    await page.click('#confirmModalActions .btn-danger');
+    await page.waitForSelector('#emptyWriteBtn');
+    await page.reload();
+    await enter();
+    await page.click('#settingsBtn');
+    await page.click('[data-tab=recover]');
+    await page.click('[data-restore]');
+    await page.waitForSelector('.recovery-row',{state:'hidden'});
+    await page.click('#settingsModal .icon-close-btn');
+    await page.waitForSelector('#detailImagesGrid img[src]');
+  },
+
+  async archiveUI(page) {
+    await write(page,'written directly',true);
+    await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      window.file = await root.getFileHandle('out.zip',{create:true});
+      window.showSaveFilePicker = async () => window.file;
+      Object.defineProperty(navigator.storage,'persisted',{ value: async () => false });
+      Object.defineProperty(navigator.storage,'persist',{ value: async () => true });
+    });
+    await page.click('#openBackupBtn');
+    await page.click('#persistBtn');
+    await page.getByText('已启用持久存储',{exact:true}).waitFor();
+    await page.selectOption('#reminderDays','14');
+    await page.click('#streamBtn');
+    await page.waitForFunction(() => document.querySelector('#archiveStatus').textContent.includes('已写入'));
+    const info = await page.evaluate(async () => {
+      const archive = await import('./js/archive.js');
+      const parsed = await archive.readBackup(await window.file.getFile());
+      const db = await import('./js/storage.js');
+      return [parsed.diaries[0].title,parsed.mediaRecords.length,await db.getMeta('reminderDays'),(await db.getMeta('lastBackup')).revision];
+    });
+    assert.deepEqual(info,['written directly',1,14,1]);
+    const [download] = await Promise.all([page.waitForEvent('download'),page.click('#exportZipBtn')]);
+    assert.equal(download.suggestedFilename().endsWith('.zip'),true);
+    await page.setInputFiles('#importInput',{name:'archive.zip',mimeType:'application/zip',buffer:fs.readFileSync(await download.path())});
+    await page.click('#confirmModalActions .btn-primary');
+    await page.waitForSelector('#backupModal',{state:'hidden'});
+    assert.equal(await page.locator('.diary-card').count(),1);
+  },
+
+  async parallelDrafts(page,url,ctx) {
+    await page.click('#headerNewBtn');
+    await page.fill('#diaryTitle','common');
+    await page.click('#editorCancelBtn');
+    await page.click('#confirmModalActions .btn-primary');
+    await page.waitForSelector('#draftNotice');
+    const other = await ctx.newPage();
+    await other.goto(url);
+    for (const tab of [other,page]) {
+      await tab.click('#draftNotice');
+      await tab.click('[data-resume]');
+    }
+    for (const [tab,title] of [[other,'tab A'],[page,'tab B']]) {
+      await tab.fill('#diaryTitle',title);
+      await tab.click('#editorCancelBtn');
+      await tab.click('#confirmModalActions .btn-primary');
+      await tab.waitForSelector('#emptyWriteBtn');
+    }
+    const titles = await page.evaluate(async () => (await (await import('./js/storage.js')).getDrafts()).map(d => d.fields.title).sort());
+    assert.deepEqual(titles,['tab A','tab B']);
+  },
+
+
+  async papers(page) {
+    await page.click('#headerNewBtn');
+    await page.fill('#diaryContent', 'work in progress');
+    await page.click('#settingsBtn');
+    for (const theme of ['night', 'forest', 'cute', 'ivory']) {
+      await page.click('[data-paper="' + theme + '"]');
+      assert.equal(await page.getAttribute('html', 'data-theme'), theme);
+      assert.equal(await page.inputValue('#diaryContent'), 'work in progress');
+      const colors = await page.locator('.paper-sample').evaluateAll(cards => cards.map(c => getComputedStyle(c).backgroundColor));
+      assert.equal(new Set(colors).size, 4);
+    }
+    await page.click('#settingsModal .icon-close-btn');
+    await page.click('#editorSaveBtn');
+    await page.waitForSelector('.diary-card');
+    await page.reload();
+    assert.equal(await page.getAttribute('html', 'data-theme'), 'ivory');
+    for (const width of [1366, 1024, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 760 });
+      await page.waitForSelector('.diary-card');
+      assert.ok(await page.evaluate(() => [...document.querySelectorAll('.notebook-header,#timelinePage,#entryPage,.panel-topbar')]
+        .every(el => el.scrollWidth <= el.clientWidth + 1)));
+    }
+    await page.click('#calendarToggle');
+    await page.click('.calendar-day:has(i)');
+    await page.waitForSelector('.view-content');
+  },
+
+  async draft(page) {
+    await page.click('#headerNewBtn');
+    await page.fill('#diaryTitle', 'draft diary');
+    await page.fill('#diaryContent', 'preserve this');
+    await page.setInputFiles('#mediaFileInput', {
+      name: 'sample.png', mimeType: 'image/png',
+      buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    });
+    await page.waitForSelector('#uploadedFilesContainer img[src]');
+    await page.fill('#tagInputInline','incomplete tag');
+    await page.waitForFunction(() => document.querySelector('#draftStatus').textContent.includes('已保存'));
+    await page.reload();
+    await page.click('#draftNotice');
+    await page.click('[data-resume]');
+    assert.equal(await page.inputValue('#diaryTitle'), 'draft diary');
+    assert.equal(await page.inputValue('#tagInputInline'), 'incomplete tag');
+    await page.waitForSelector('#uploadedFilesContainer img[src]');
+    await page.click('#editorSaveBtn');
+    await page.waitForSelector('#detailImagesGrid img[src]');
+    assert.equal(await page.evaluate(async () => (await import('./js/storage.js')).draftCount()), 0);
+    await page.click('#detailEditBtn');
+    await page.fill('#diaryContent','second');
+    await page.click('#editorCancelBtn');
+    await page.click('#confirmModalActions .btn-primary');
+    await page.click('#draftNotice');
+    await page.click('[data-resume]');
+    await page.click('#editorSaveBtn');
+    await page.getByText('second',{exact:true}).first().waitFor();
+    assert.equal(await page.locator('.diary-card').count(), 1);
+    assert.equal(await page.evaluate(async () => (await import('./js/storage.js')).draftCount()), 0);
+  },
+
+  async trash(page) {
+    await write(page, 'recoverable', true);
+    for (const action of ['restore','purge']) {
+      await page.click('#detailDeleteBtn');
+      await page.click('#confirmModalActions .btn-danger');
+      await page.waitForSelector('#emptyWriteBtn');
+      const before = await page.evaluate(async () => {
+        const db = await import('./js/storage.js');
+        const { trash } = await db.getLibrary();
+        const id = trash[0].media[0].id;
+        window.oldImage = id;
+        return [trash.length, !!(await db.getMediaRecord(id)), (await db.buildBackupPayload()).diaries.length];
+      });
+      assert.deepEqual(before,[1,true,0]);
+      await page.click('#settingsBtn');
+      await page.click('[data-tab=recover]');
+      await page.click('[data-' + action + ']');
+      if (action === 'purge') await page.click('#confirmModalActions .btn-danger');
+      await page.waitForSelector('.recovery-row', { state: 'hidden' });
+      await page.click('#settingsModal .icon-close-btn');
+      if (action === 'restore') await page.waitForSelector('#detailImagesGrid img[src]');
+    }
+    assert.equal(await page.evaluate(async () => !!await (await import('./js/storage.js')).getMediaRecord(window.oldImage)), false);
+    await write(page,'expired');
+    await page.evaluate(async () => {
+      const db = await import('./js/storage.js');
+      const [expected] = await db.getAllDiaries();
+      await db.changeDiary({ expected, diary: { ...expected, deletedAt: Date.now() - db.RETENTION - 1 } });
+    });
+    await page.reload();
+    await page.waitForSelector('#emptyWriteBtn');
+    assert.equal(await page.evaluate(async () => (await (await import('./js/storage.js')).getLibrary()).trash.length),0);
+  },
+
+  async pages(page) {
+    await page.evaluate(async () => {
+      const db = await import('./js/storage.js');
+      const today = new Date();
+      today.setFullYear(today.getFullYear()-1);
+      const diaries = Array.from({length: 60}, (_,i) => ({
+        id:String(i), date: i===59 ? today.toISOString() : new Date(Date.now()-86400000*i).toISOString(),
+        title:'row '+i, mood:'😄'
+      }));
+      await db.applyImportedData(db.parseBackupData({diaries}));
+    });
+    await page.reload();
+    await page.waitForSelector('.diary-card');
+    assert.equal(await page.locator('.diary-card').count(),24);
+    await page.locator('.diary-card').last().click();
+    await page.click('#nextEntry');
+    assert.equal(await page.innerText('.view-title'), 'row 24');
+    await page.click('#favoriteBtn');
+    await page.waitForSelector('#favoriteBtn[aria-pressed=true]');
+    await page.click('#pinBtn');
+    await page.waitForSelector('#pinBtn[aria-pressed=true]');
+    assert.equal(await page.locator('.diary-card').first().getAttribute('data-diary-id'),'24');
+    await page.click('[data-collection=favorite]');
+    assert.equal(await page.locator('.diary-card').count(),1);
+    await page.click('[data-collection=today]');
+    assert.equal(await page.innerText('.view-title'),'row 59');
+    await page.click('#settingsBtn');
+    await page.click('[data-tab=review]');
+    assert.equal(await page.locator('.months div').count(),12);
+    await page.waitForSelector('.mood-row meter');
+    await page.click('[data-memory]');
+    assert.equal(await page.innerText('.view-title'),'row 59');
+  },
+
+  async zip(page) {
+    const result = await page.evaluate(async () => {
+      const db = await import('./js/storage.js');
+      const archive = await import('./js/archive.js');
+      const blob = new Blob([new Uint8Array(2700000).fill(42)], {type:'video/webm'});
+      const thumbBlob = new Blob(['poster'],{type:'image/png'});
+      const ref = {id:'id1',name:'clip.webm',type:'video',size:blob.size};
+      const diary = {id:'new',title:'secret',date:new Date().toISOString(),tags:[],media:[ref],favorite:true,pinned:true};
+      await db.changeDiary({expected:null,diary,records:[{...ref,blob,thumbBlob}]});
+      const parts = [];
+      await archive.exportArchive({write: part => { parts.push(part); }});
+      const plain = new Blob(parts);
+      const {blob: sealed} = await archive.exportArchive({password:'long password'});
+      const out = [];
+      for (const file of [plain,sealed]) {
+        const data = await archive.readBackup(file, () => 'long password');
+        const [media] = data.mediaRecords;
+        out.push([data.diaries[0].pinned,data.diaries[0].favorite,media.blob.size,await media.thumbBlob.text()]);
+      }
+      for (const bad of [plain.slice(0,-1),new Blob([plain.slice(0,50),'0',plain.slice(51)]),sealed.slice(0,-1),
+        new Blob([sealed.slice(0,150),'1',sealed.slice(151)]),sealed]) {
+        try { await archive.readBackup(bad, () => bad===sealed ? 'wrong' : 'long password'); out.push(false); }
+        catch { out.push(true); }
+      }
+      return out;
+    });
+    assert.deepEqual(result,[[true,true,2700000,'poster'],[true,true,2700000,'poster'],true,true,true,true,true]);
+  },
+  async vault(page,url,ctx) {
+    const password = 'a secure test password';
+    const enter = async (value, repeat = false) => {
+      await page.fill('#passwordValue', value);
+      if (repeat) await page.fill('#passwordRepeat', value);
+      await page.click('#passwordSubmit');
+    };
+    const privacy = async () => {
+      await page.click('#settingsBtn');
+      await page.click('[data-tab=privacy]');
+    };
+    await write(page,'private name',true);
+    await page.click('#headerNewBtn');
+    await page.fill('#diaryContent','private draft');
+    await page.click('#editorCancelBtn');
+    await page.click('#confirmModalActions .btn-primary');
+    await page.waitForSelector('#draftNotice');
+    await privacy();
+    await page.click('#secureBook');
+    await enter(password,true);
+    await page.getByText('解锁日记本',{exact:true}).waitFor();
+    assert.equal(await page.locator('.diary-card').count(),0);
+    const encrypted = await page.evaluate(async () => {
+      const db = await new Promise(resolve => {
+        const req = indexedDB.open('CuteDiaryDB');
+        req.onsuccess = () => resolve(req.result);
+      });
+      const result = [];
+      for (const store of ['diaries','media','drafts']) {
+        const req = db.transaction(store).objectStore(store).getAll();
+        const [rec] = await new Promise(resolve => {req.onsuccess = () => resolve(req.result);});
+        result.push(!!rec && rec.body instanceof Blob && Object.keys(rec).every(k => ['id','body','parts','stamp'].includes(k)));
+      }
+      db.close();
+      return result;
+    });
+    assert.deepEqual(encrypted,[true,true,true]);
+    await enter('wrong password');
+    await page.waitForSelector('#passwordError:not(:empty)');
+    await enter(password);
+    await page.waitForSelector('#detailImagesGrid img[src]');
+    await page.click('#openBackupBtn');
+    assert.equal(await page.isVisible('#bindFileBtn'),false);
+    assert.equal(await page.isVisible('#exportFullBtn'),false);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportEncryptedBtn')]);
+    const bytes = fs.readFileSync(await download.path());
+    assert.equal(bytes.includes('private name'),false);
+    assert.equal(bytes.subarray(0,8).toString(),'CDRY0003');
+    await page.click('#backupModal .icon-close-btn');
+    await page.click('#lockBtn');
+    await page.getByText('解锁日记本',{exact:true}).waitFor();
+    await enter(password);
+    await page.click('#draftNotice');
+    await page.click('[data-resume]');
+    assert.equal(await page.inputValue('#diaryContent'),'private draft');
+    await page.click('#editorSaveBtn');
+    await page.waitForSelector('#detailEditBtn');
+    await privacy();
+    await page.click('#secureBook');
+    await enter(password);
+    await enter(password+'2',true);
+    await page.getByText('解锁日记本',{exact:true}).waitFor();
+    await enter(password+'2');
+    await privacy();
+    await page.click('#disableVault');
+    await enter(password+'2');
+    await page.waitForSelector('#settingsModal',{state:'hidden'});
+    await page.waitForSelector('.diary-card');
+    await page.reload();
+    await page.waitForSelector('.diary-card');
+    assert.equal(await page.locator('.diary-card').count(),2);
+    const fresh = await page.context().browser().newContext();
+    try {
+      const other = await fresh.newPage();
+      other.setDefaultTimeout(5000);
+      await other.goto(url);
+      await other.waitForSelector('#emptyWriteBtn');
+      await other.setInputFiles('#importInput', { name:'safe.cdiary', mimeType:'application/octet-stream', buffer:bytes });
+      await other.fill('#passwordValue',password);
+      await other.click('#passwordSubmit');
+      await other.click('#confirmModalActions .btn-primary');
+      await other.waitForSelector('#detailImagesGrid img[src]');
+      assert.equal(await other.innerText('.view-title'),'private name');
+    } finally { await fresh.close(); }
+  },
+
+  async legacyUpgrade(page,url) {
+    await page.goto(new URL('/other/',url).href);
+    await page.evaluate(async () => {
+      await new Promise((resolve,reject) => {
+        const req = indexedDB.deleteDatabase('CuteDiaryDB');
+        req.onsuccess = resolve; req.onerror = reject;
+      });
+      const db = await new Promise((resolve,reject) => {
+        const req = indexedDB.open('CuteDiaryDB',1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          db.createObjectStore('diaries',{keyPath:'id'}).createIndex('date','date');
+          db.createObjectStore('media',{keyPath:'id'});
+          db.createObjectStore('meta',{keyPath:'key'});
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = reject;
+      });
+      const tx = db.transaction(['diaries','meta'],'readwrite');
+      tx.objectStore('diaries').put({id:'old',date:'2021-01-01',title:'before v3',content:'text',tags:[],media:[]});
+      tx.objectStore('meta').put({key:'libraryRevision',value:8});
+      await new Promise(resolve => {tx.oncomplete = resolve;});
+      db.close();
+    });
+    await page.goto(url);
+    await page.waitForSelector('.diary-card');
+    assert.equal(await page.innerText('.view-title'),'before v3');
+    const rollback = await page.evaluate(async () => {
+      const db = await import('./js/storage.js');
+      const put = IDBObjectStore.prototype.put;
+      try {
+        IDBObjectStore.prototype.put = function(row) {
+          if (row.key === 'vault') throw new Error('simulated storage failure');
+          return put.apply(this,arguments);
+        };
+        await db.changePassword(null,'sample password');
+      } catch {
+        const {diaries,revision} = await db.getLibrary();
+        return [diaries[0].title,revision,!!await db.vaultConfig()];
+      } finally { IDBObjectStore.prototype.put = put; }
+    });
+    assert.deepEqual(rollback,['before v3',8,false]);
+  },
+
+
   async spread(page) {
     await page.setViewportSize({ width: 1366, height: 800 });
     const index = page.locator('#timelinePage');
@@ -60,8 +483,10 @@ const cases = {
     await page.click('#prevEntry');
     assert.equal(await reader.locator('.view-title').innerText(), 'recent');
     await page.fill('#searchInput', 'earlier');
+    await reader.getByText('earlier', { exact: true }).waitFor();
     assert.equal(await reader.locator('.view-title').innerText(), 'earlier');
     await page.fill('#searchInput', 'none');
+    await reader.locator('.view-title').waitFor({ state: 'hidden' });
     assert.equal(await reader.locator('.view-title').count(), 0);
     await page.click('#searchClearBtn');
     await page.click('#calendarToggle');
@@ -143,7 +568,7 @@ const cases = {
     await page.locator('#timelinePage').getByText('A', { exact: true }).click();
     await page.click('#detailDeleteBtn');
     await page.click('#confirmModalActions .btn-danger');
-    await page.waitForSelector('#diaryListContainer');
+    await page.locator('#timelinePage').getByText('A', { exact: true }).waitFor({ state: 'hidden' });
     const got = await other.evaluate(async () => {
       const db = await import('./js/storage.js');
       const rows = await db.getAllDiaries();
@@ -241,7 +666,7 @@ const cases = {
 
       // 模拟已经在旧版数据库里存在的断开引用，检查能否补回。
       const conn = await new Promise(ok => {
-        const req = indexedDB.open('CuteDiaryDB', 1);
+        const req = indexedDB.open('CuteDiaryDB');
         req.onsuccess = () => ok(req.result);
       });
       const tx = conn.transaction('media', 'readwrite');
@@ -390,6 +815,7 @@ const cases = {
   const browser = await chromium.launch({ channel: process.env.PW_CHANNEL, chromiumSandbox: true });
   try {
     for (const [name, run] of Object.entries(cases)) {
+      if (process.argv.length > 2 && !process.argv.slice(2).includes(name)) continue;
       const ctx = await browser.newContext(name === 'localDates' ? { timezoneId: 'Asia/Shanghai' } : {});
       ctx.setDefaultTimeout(5000);
       const errors = [];

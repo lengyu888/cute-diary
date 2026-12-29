@@ -6,9 +6,15 @@ const urlCache = new Map(); // cacheKey -> objectUrl
 
 export async function getMediaObjectUrl(id, { thumb = false, record = null } = {}) {
   const key = thumb ? `${id}:thumb` : `${id}:full`;
-  if (urlCache.has(key)) return urlCache.get(key);
+  if (urlCache.has(key)) {
+    const url = urlCache.get(key);
+    urlCache.delete(key);
+    urlCache.set(key, url);
+    return url;
+  }
 
-  const rec = record || await getMediaRecord(id);
+  const rec = record || await getMediaRecord(id, thumb);
+  if (urlCache.has(key)) return urlCache.get(key);
   if (!rec) return null;
 
   if (thumb && rec.type === 'video' && !rec.thumbBlob) {
@@ -18,13 +24,28 @@ export async function getMediaObjectUrl(id, { thumb = false, record = null } = {
   const targetBlob = thumb && rec.thumbBlob ? rec.thumbBlob : rec.blob;
   if (!targetBlob) return null;
 
+  trimCache();
   const url = URL.createObjectURL(targetBlob);
   urlCache.set(key, url);
   return url;
 }
 
+function trimCache() {
+  // 已加载的图片可继续显示，正在播放的音视频仍需要其原始 URL。
+  if (urlCache.size >= 96) {
+    const playing = new Set([...document.querySelectorAll('video')].map(el => el.src));
+    for (const [id, url] of urlCache) {
+      if (playing.has(url)) continue;
+      URL.revokeObjectURL(url);
+      urlCache.delete(id);
+      if (urlCache.size < 80) break;
+    }
+  }
+}
+
 export function registerTempObjectUrl(key, blob) {
   revokeMediaObjectUrl(key);
+  trimCache();
   const url = URL.createObjectURL(blob);
   urlCache.set(key, url);
   return url;

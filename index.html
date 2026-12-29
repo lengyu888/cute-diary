@@ -12,6 +12,9 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="apple-touch-icon" href="./icons/icon.svg">
   <link rel="manifest" href="./manifest.json">
+  <script>
+    try { document.documentElement.dataset.theme = localStorage.getItem('cute-diary-theme') || 'cute'; } catch {}
+  </script>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -31,7 +34,7 @@
                 <p class="brand-stats" id="headerStatsInline">记录每一天的细碎温柔</p>
               </div>
             </div>
-            <button class="btn btn-paper btn-sm" type="button" id="calendarToggle" aria-controls="timelinePage" hidden>
+            <button class="btn btn-paper btn-sm" type="button" id="calendarToggle" aria-controls="timelinePage" aria-label="切换月历与时间线" hidden>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
                 <rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h2m4 0h2m-8 3h2"/>
               </svg>
@@ -41,10 +44,14 @@
 
           <div class="header-actions">
             <span id="pageLabel" class="page-label"></span>
-            <button class="btn btn-paper btn-sm btn-icon-round" id="openHelpBtn" type="button" title="使用说明" aria-label="使用说明">
-              <span aria-hidden="true">?</span>
+            <button class="btn btn-paper btn-sm" id="settingsBtn" type="button" title="主题、回顾、草稿与隐私" aria-label="主题与手账设置">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M20 14c-2 2-6-1-6 2 0 2 3 5-3 5a9 9 0 1 1 10-10q0 2-1 3Z"/>
+                <g fill="currentColor" stroke="none"><circle cx="7" cy="12" r="1.5"/><circle cx="10" cy="7.5" r="1.5"/><circle cx="15.5" cy="8" r="1.5"/></g>
+              </svg>
+              <span class="btn-label-desktop">手账</span>
             </button>
-            <button class="btn btn-paper btn-sm" id="openBackupBtn" type="button" title="备份、导入与本地同步">
+            <button class="btn btn-paper btn-sm" id="openBackupBtn" aria-label="备份与导入" type="button" title="备份、导入与本地同步">
               <span aria-hidden="true">☁️</span>
               <span class="btn-label-desktop">备份</span>
               <span class="sync-dot" id="headerSyncDot" hidden></span>
@@ -65,7 +72,9 @@
 
         <footer class="notebook-footer">
           <div class="storage-note">
-            <span>🔒 仅保存在本机</span>
+            <span id="localLabel">仅保存在本机</span>
+            <button id="lockBtn" class="text-action" type="button" hidden>立即锁定</button>
+            <button id="draftNotice" class="text-action" type="button" hidden></button>
             <span class="footer-sep">/</span>
             <span id="footerSyncText" role="status">随时可导出 JSON 备份</span>
             <button class="btn btn-paper btn-sm" id="updateAppBtn" type="button" hidden>有新版本，点击更新</button>
@@ -129,7 +138,7 @@
       <div class="dialog-body help-body">
         <div class="help-section">
           <h3>🔒 隐私与数据保存</h3>
-          <p>所有文字、照片和视频都只保存在你当前设备的浏览器本地（IndexedDB），不会上传到服务器或 GitHub。更换设备或清理浏览器数据前，请先通过右上角「备份」导出 JSON 文件。</p>
+          <p>所有文字、照片和视频都只保存在你当前设备的浏览器本地（IndexedDB），不会上传到服务器或 GitHub。更换设备或清理浏览器数据前，请先通过右上角「备份」导出完整备份。</p>
         </div>
         <div class="help-section">
           <h3>✎ 写日记与快速查找</h3>
@@ -142,6 +151,11 @@
           </ul>
         </div>
         <div class="help-section">
+          <h3>手账、草稿与隐私</h3>
+          <p>点调色板切换纸页、查看年度心情或找回草稿。完成处理的附件随草稿一起保存。删除的日记可在 30 天内恢复。草稿和回收站只保存在本机，不随备份导出。</p>
+          <p>开启本机加密后，打开日记本需要密码。旧备份仍为明文，忘记密码将无法找回加密内容。请妥善保留密码与独立备份。</p>
+        </div>
+        <div class="help-section">
           <h3>📸 照片与视频（保留音轨压缩）</h3>
           <ul class="help-list">
             <li>支持点击或拖拽多选上传，自动按队列串行处理；同一个文件可以重复选择。</li>
@@ -151,7 +165,7 @@
         <div class="help-section">
           <h3>☁️ 备份、迁移与自动同步</h3>
           <ul class="help-list">
-            <li>可选择「完整导出（含照片视频）」或「轻量导出（仅文字）」。</li>
+            <li>支持 JSON、ZIP 和加密备份（.cdiary）。加密备份请使用导出时的密码。</li>
             <li>旧版 <code>dairy.html</code> 导出的 <code>diary_data.json</code> 可直接导入，照片和视频会自动迁移到本地数据库。</li>
             <li>合并导入会保留本机正文，补回缺失的附件。轻量备份不包含照片和视频，请妥善保存对应的完整备份。</li>
             <li>覆盖导入前可先下载安全备份。若有待恢复的附件，请先合并原完整备份。</li>
@@ -171,6 +185,35 @@
       </div>
     </div>
   </div>
+
+  <div class="modal dialog-modal" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h2 id="settingsTitle">我的手账 <small>V3.0</small></h2>
+        <button class="icon-close-btn" data-close-modal="settingsModal" type="button" aria-label="关闭">×</button>
+      </div>
+      <nav id="settingsNav" aria-label="手账设置">
+        <button data-tab="paper">主题</button><button data-tab="review">回顾</button>
+        <button data-tab="recover">草稿与回收站</button><button data-tab="privacy">隐私</button>
+      </nav>
+      <div class="dialog-body" id="settingsBody"></div>
+      <div class="settings-foot"><button class="text-action" id="openHelpBtn" type="button">查看使用说明</button></div>
+    </div>
+  </div>
+
+  <dialog id="passwordDialog" class="dialog-card dialog-card-sm" aria-labelledby="passwordTitle">
+    <form class="dialog-body" id="passwordForm">
+      <h2 id="passwordTitle"></h2>
+      <p class="dialog-message" id="passwordNote"></p>
+      <label>密码<input class="form-input" type="password" id="passwordValue" autocomplete="current-password" required autofocus></label>
+      <label id="passwordRepeatLabel">再输入一次<input class="form-input" type="password" id="passwordRepeat" autocomplete="new-password"></label>
+      <p role="alert" id="passwordError"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-soft" id="passwordCancel">取消</button>
+        <button type="submit" class="btn btn-primary" id="passwordSubmit">确定</button>
+      </div>
+    </form>
+  </dialog>
 
   <!-- 备份与同步 Modal -->
   <div class="modal dialog-modal" id="backupModal" role="dialog" aria-modal="true" aria-labelledby="backupModalTitle">
@@ -198,7 +241,7 @@
   </div>
 
   <!-- 隐藏的导入文件 input -->
-  <input type="file" id="importInput" accept=".json,application/json" hidden>
+  <input type="file" id="importInput" accept=".json,.zip,.cdiary,application/json,application/zip,application/octet-stream" hidden>
 
   <!-- Toast 提示容器 -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
