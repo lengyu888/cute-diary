@@ -1,5 +1,4 @@
 import {
-  COMPRESS_THRESHOLD_BYTES,
   MOODS,
   WEATHER_OPTIONS,
   escapeHtml,
@@ -14,12 +13,10 @@ import {
   toLocalDateTimeInput
 } from './constants.js';
 import {
-  applyImportedData,
   buildBackupPayload,
   changeDiary,
   checkMediaIntegrity,
-  getLibrary,
-  getMediaRecord,
+  getTimeline, getDiary, summaryOf, searchRows, setHistoryLimit,
   getMeta,
   getSavedBackupHandle,
   getStorageEstimate,
@@ -27,22 +24,22 @@ import {
   isEncrypted, changePassword, vaultConfig, unlock, purgeExpired, RETENTION, writeDraft, getDrafts, loadDraft, libraryRevision,
   pickBackupFile,
   setBackupHandle,
-  setMeta,
+  setMeta, setMetadata,
   verifyHandlePermission,
   writeBackupToHandle
 } from './storage.js';
 import {
-  compressVideoWithAudio,
-  extractVideoMetadata,
   getMediaObjectUrl,
-  prepareMediaFromFile,
-  registerTempObjectUrl,
   revokeAllObjectUrls,
   revokeMediaObjectUrl
 } from './media.js';
 
+import { createEditorMedia } from './editor-media.js';
+import { mountTimeline } from './timeline.js';
+import { createJobs, fileJobs } from './jobs.js';
 import { createDraftSession, updateDraftNotice } from './drafts.js';
-import { renderThemes, renderReview, anniversary, askPassword } from './notebook.js';
+import { reviewImport, verifyBackup, historyDialog } from './recovery.js';
+import { selectTheme, renderThemes, renderReview, anniversary, askPassword } from './notebook.js';
 import { exportArchive, readBackup } from './archive.js';
 
 // ==================== 全局状态 ====================
@@ -108,7 +105,7 @@ function showToast(message, type = 'info', duration = 3200) {
   }, duration);
 }
 
-function showDialog({ title = '提示', message = '', buttons = [] }) {
+function showDialog({ title = '提示', message = '', buttons = [], mount }) {
   return new Promise((resolve) => {
     if (activeDialogResolver) {
       activeDialogResolver(null);
@@ -121,10 +118,16 @@ function showDialog({ title = '提示', message = '', buttons = [] }) {
 
     titleEl.textContent = title;
     msgEl.textContent = message;
+    const extra = document.getElementById('confirmExtra');
+    if (mount) document.getElementById('toastContainer')?.replaceChildren();
+    modal.classList.toggle('expanded', !!mount);
+    extra.replaceChildren();
     actionsEl.innerHTML = '';
 
     const finish = (value) => {
       modal.classList.remove('active');
+      extra.replaceChildren();
+      modal.classList.remove('expanded');
       activeDialogResolver = null;
       resolve(value);
     };
@@ -140,7 +143,10 @@ function showDialog({ title = '提示', message = '', buttons = [] }) {
       actionsEl.appendChild(button);
     });
 
+    mount?.(extra, actionsEl);
     modal.classList.add('active');
+    modal.querySelector('.dialog-card').scrollTop = 0;
+    modal.querySelector('#confirmCloseBtn').focus({ preventScroll: true });
   });
 }
 
@@ -160,8 +166,71 @@ function confirmAction({ title = '确认操作', message, confirmLabel = '确定
 const updates = typeof BroadcastChannel === 'function' ? new BroadcastChannel('CuteDiaryDB') : null;
 let refreshUrls = false;
 
+const searchJobs = createJobs();
+let indexedRevision = -1;
+let matched = new Set();
+let querySeq = 0;
+let fullDiary = null;
+
+function clearIndex() {
+  querySeq++;
+  searchJobs.close();
+  matched.clear();
+  indexedRevision = -1;
+}
+
+async function searchText() {
+  const q = state.searchQuery.trim().toLowerCase();
+  const seq = ++querySeq;
+  const revision = state.libraryRevision;
+  const box = document.getElementById('searchInput');
+  box?.setAttribute('aria-busy', 'true');
+  try {
+    if (q && state.diaries.some(d => d.preview.length === 140)) {
+      if (indexedRevision !== revision) {
+        const raw = await searchRows(revision);
+        if (seq !== querySeq) return;
+        await searchJobs.run('index', { ...raw, revision });
+        if (seq !== querySeq) return;
+        indexedRevision = revision;
+      }
+      const ids = await searchJobs.run('search', { query: q, revision });
+      if (seq !== querySeq) return;
+      matched = new Set(ids);
+    } else matched.clear();
+    updateDiaryListDOM();
+  } catch (err) {
+    if (seq === querySeq) showToast('全文检索失败：' + err.message, 'warning');
+  } finally { if (seq === querySeq) box?.removeAttribute('aria-busy'); }
+}
+
+async function acceptChange({ id, diary, revision }) {
+  if (state.libraryRevision + 1 !== revision) {
+    await refreshLibrary();
+    return;
+  }
+  const diaries = state.diaries.filter(d => d.id !== id);
+  const trash = state.trash.filter(d => d.id !== id);
+  if (diary) (diary.deletedAt ? trash : diaries).push(summaryOf(diary));
+  // 已完成的检索按变更增量维护，收藏、编辑时无需重新解密整库。
+  if (indexedRevision === state.libraryRevision && !document.querySelector('#searchInput[aria-busy]')) {
+    const content = diary && !diary.deletedAt ? diary.content || '' : null;
+    const query = state.searchQuery.trim().toLowerCase();
+    if (query && content?.toLowerCase().includes(query)) matched.add(id);
+    else matched.delete(id);
+    searchJobs.run('patch', { before: indexedRevision, revision, id, content })
+      .catch(() => { if (indexedRevision === revision) clearIndex(); });
+    indexedRevision = revision;
+  }
+  acceptLibrary({ diaries, trash, revision });
+}
+
 function acceptLibrary({ diaries, revision, trash }, invalidate = false) {
   if (revision < state.libraryRevision) return;
+  if (state.libraryRevision !== revision && indexedRevision !== revision) {
+    clearIndex();
+    if (state.searchQuery) queueMicrotask(searchText);
+  }
   state.diaries = diaries;
   state.trash = trash;
   state.libraryRevision = revision;
@@ -171,7 +240,7 @@ function acceptLibrary({ diaries, revision, trash }, invalidate = false) {
 
 async function refreshLibrary() {
   if (await libraryRevision() <= state.libraryRevision) return;
-  const library = await getLibrary();
+  const library = await getTimeline();
   if (library.revision <= state.libraryRevision) return;
   acceptLibrary(library, true);
   // 保留正在输入的草稿及其原始版本，保存时再核对冲突。
@@ -200,6 +269,8 @@ async function loadBinding(saved) {
 }
 
 const drafts = createDraftSession(state, showToast);
+const { enqueueMediaFiles, cancelAllUploadTasks, renderUploadQueue, renderEditorMedia } =
+  createEditorMedia({ state, drafts, showToast, openLightbox, hydrateThumbnails });
 let idleMinutes = 5;
 let locking = false;
 let changingVault = false;
@@ -210,6 +281,7 @@ let reminderDays = 7;
 async function lockBook() {
   if (locking || changingVault || !isEncrypted()) return;
   locking = true;
+  clearIndex();
   document.body.classList.add('locking');
   document.querySelectorAll('video').forEach(video => video.pause());
   const saved = await drafts.flush();
@@ -242,10 +314,46 @@ function startIdleTimer() {
   setInterval(check, 5000);
 }
 
-function recordBackup(revision) {
-  lastBackup = { time: Date.now(), revision };
-  setMeta('lastBackup', lastBackup).catch(() => {});
+let generated;
+const backupLabels = { written: '已写入文件', confirmed: '已确认保存', verified: '已校验' };
+
+function renderBackupStatus() {
+  const stamp = rec => formatDate(rec.time) + ' ' + formatTime(rec.time);
+  const status = document.getElementById('backupStatus');
+  if (!status) return;
+  const lines = [];
+  if (lastBackup) lines.push(backupLabels[lastBackup.status] + ' · ' + stamp(lastBackup) +
+    (lastBackup.revision === state.libraryRevision ? ' · 当前版本' : ' · 有新修改'));
+  if (generated) lines.push('已生成 · ' + stamp(generated) + '，请确认下载已保存。');
+  status.textContent = lines.join('\n') || '暂无已确认的完整备份';
+  document.getElementById('confirmDownloadBtn').hidden = !generated;
+}
+
+async function loadBackupStatus() {
+  const old = await getMeta('lastBackup');
+  lastBackup = old?.status ? old : null;
+  generated = await getMeta('generatedBackup', old && !old.status ? old : null);
+}
+
+async function recordBackup(revision, status = 'generated') {
+  const record = { revision, status, time: Date.now() };
+  try {
+    if (status === 'generated') {
+      await setMeta('generatedBackup', record);
+      generated = record;
+    } else {
+      const clearPending = !generated || generated.revision <= revision;
+      await setMetadata({ lastBackup: record, ...(clearPending ? { generatedBackup: null } : {}) });
+      lastBackup = record;
+      if (clearPending) generated = null;
+    }
+  } catch (err) {
+    showToast('备份状态未能保存。' + errorText(err), 'warning', 6500);
+    return;
+  }
+  renderBackupStatus();
   updateSyncIndicator();
+  updates?.postMessage('backup-status');
 }
 
 function backupReminder() {
@@ -254,6 +362,46 @@ function backupReminder() {
   const last = Math.max(lastBackup?.time || 0, Date.parse(state.lastSyncAt) || 0);
   if (!last || Date.now() - last >= reminderDays * 86400000) return '建议备份';
   return '';
+}
+
+function errorText(err) {
+  if (err.name === 'QuotaExceededError') return '本机存储空间不足，请先下载备份并释放空间，再重试。请勿清除站点数据。';
+  return err.message || '操作未完成，请重试';
+}
+
+const requestFilePassword = () => askPassword('解密备份', '请输入生成这份备份时使用的密码。');
+
+async function checkBackup(file) {
+  const message = document.getElementById('verifyResult');
+  message.textContent = '正在只读校验文件和本机附件…';
+  try {
+    const data = await readBackup(file, requestFilePassword);
+    if (!data) { message.textContent = ''; return; }
+    const check = await verifyBackup(data);
+    const description = data.light || data.incomplete ? '轻量或不完整文件，不能作为完整备份。' :
+      check.identical ? '已校验，全部已保存日记和附件与本机一致。' : '文件可读取，与本机当前日记不完全一致。';
+    if (check.identical) await recordBackup(check.revision, 'verified');
+    message.textContent = description + ' 共 ' + data.diaries.length + ' 篇日记，' + data.mediaRecords.length + ' 个附件。';
+  } catch (err) {
+    message.textContent = '校验失败：' + errorText(err);
+  }
+}
+
+async function exportMigration(all = false) {
+  if (state.currentView === 'editor') {
+    showToast('请先保存日记或保留草稿，再进行整库迁移', 'warning');
+    return false;
+  }
+  const checked = id => all || document.getElementById(id).checked;
+  const scope = {
+    drafts: checked('moveDrafts'), trash: checked('moveTrash'), history: checked('moveHistory'),
+    preferences: checked('movePrefs') ? {
+      theme: document.documentElement.dataset.theme, sortOrder: state.sortOrder,
+      idleMinutes, reminderDays, autoCompressVideo: state.autoCompressVideo,
+      historyLimit: await getMeta('historyLimit', 5)
+    } : null
+  };
+  return handleArchive(true, false, false, scope);
 }
 
 function closeSettings() {
@@ -293,18 +441,42 @@ async function renderRecovery(body) {
   if (!document.querySelector('[data-tab="recover"][aria-pressed="true"]')) return;
   const trash = [...state.trash].sort((a,b) => b.deletedAt - a.deletedAt);
   body.innerHTML = `
+    <label class="review-line">每篇保留的文字历史
+      <select id="historyLimit">${[0,3,5,10,20].map(n => `<option value="${n}">${n ? n + ' 个版本' : '关闭'}</option>`).join('')}</select>
+    </label>
+    <p>记录手动保存前的标题、正文和标签。彻底删除日记时同时删除历史。</p>
     <h3>草稿 · ${rows.length}</h3><p>自动保存在此浏览器。保存为日记后，草稿会自动移除。</p>
     ${rows.map((row,i) => `<div class="recovery-row">
       <div><strong>${escapeHtml(row.fields.title || row.fields.content.slice(0,30) || '无标题草稿')}</strong>
       <small>${formatDate(row.time)} ${formatTime(row.time)} · ${row.media.length} 个附件</small></div>
       <button class="btn btn-primary btn-sm" data-resume="${i}">续写</button>
       <button class="text-action" data-discard="${i}">删除</button></div>`).join('')}
-    <h3>回收站 · ${trash.length}</h3><p>删除后保留 30 天。草稿和回收站均不随备份导出。</p>
+    <h3>回收站 · ${trash.length}</h3><p>删除后保留 30 天。普通备份不含草稿和回收站，可在整库迁移时勾选。</p>
     ${trash.map((d,i) => `<div class="recovery-row">
       <div><strong>${escapeHtml(d.title || '无标题日记')}</strong>
       <small>${formatDate(d.date)} · 剩余 ${Math.max(0,Math.ceil((d.deletedAt + RETENTION - Date.now()) / 86400000))} 天</small></div>
       <button class="btn btn-primary btn-sm" data-restore="${i}">恢复</button>
       <button class="text-action" data-purge="${i}">彻底删除</button></div>`).join('')}`;
+  const limit = body.querySelector('#historyLimit');
+  limit.value = await getMeta('historyLimit', 5);
+  limit.onchange = async () => {
+    const old = await getMeta('historyLimit', 5);
+    const next = Number(limit.value);
+    if (next < old && !await confirmAction({
+      title: '减少历史保留数量', message: next ? '超出数量的旧版本将永久移除。' : '现有文字历史将全部清除。日记和附件保留。',
+      confirmLabel: '确认调整', danger: true
+    })) { limit.value = old; return; }
+    try {
+      if (state.currentView === 'editor') {
+        limit.value = old;
+        return showToast('请先保存或退出编辑，再调整历史数量', 'warning');
+      }
+      await setHistoryLimit(next);
+      await refreshLibrary();
+      afterChange();
+      showToast('历史设置已保存', 'success');
+    } catch (err) { limit.value = old; showToast(errorText(err), 'error'); }
+  };
   body.querySelectorAll('button').forEach(button => {
     button.onclick = async () => {
       if (state.currentView === 'editor') return showToast('请先保存或退出当前编辑', 'warning');
@@ -328,17 +500,19 @@ async function renderRecovery(body) {
           await writeDraft(row.id, null, row.stamp);
           await updateDraftNotice();
         } else {
-          const expected = trash[restore ?? purge];
+          const selected = trash[restore ?? purge];
+          const expected = await getDiary(selected.id);
+          if (!expected || expected.deletedAt !== selected.deletedAt) throw new Error('回收站已更新，请重新打开');
           const { deletedAt, ...diary } = expected;
           const result = await changeDiary({ expected, diary: restore != null ? diary : null });
           result.removed.forEach(revokeMediaObjectUrl);
-          acceptLibrary(result);
+          await acceptChange(result);
           afterChange();
           render();
           showToast(restore != null ? '日记已恢复' : '已彻底删除', 'success');
         }
         await openSettings('recover');
-      } catch (err) { showToast(err.message, 'error'); }
+      } catch (err) { showToast(errorText(err), 'error'); }
       finally { button.disabled = false; }
     };
   });
@@ -388,7 +562,7 @@ async function changePrivacy(disable) {
   } catch (err) {
     changingVault = false;
     document.body.inert = false;
-    showToast('设置未更改：' + err.message, 'error', 6000);
+    showToast('设置未更改：' + errorText(err), 'error', 6000);
   }
 }
 
@@ -404,24 +578,37 @@ async function initApp() {
       lastActivity = Date.now();
       startIdleTimer();
     }
-    lastBackup = await getMeta('lastBackup');
+    await loadBackupStatus();
     reminderDays = await getMeta('reminderDays', 7);
     const count = await updateDraftNotice();
     const [library, autoCompress, sortOrder, savedBackup] = await Promise.all([
-      getLibrary(), getMeta('autoCompressVideo', false), getMeta('sortOrder', 'desc'), getSavedBackupHandle()
+      getTimeline(), getMeta('autoCompressVideo', false), getMeta('sortOrder', 'desc'), getSavedBackupHandle()
     ]);
     if (library.trash.some(d => Date.now() - d.deletedAt >= RETENTION) && await purgeExpired()) {
-      acceptLibrary(await getLibrary());
+      acceptLibrary(await getTimeline());
       updates?.postMessage('library');
     } else acceptLibrary(library);
     if (count) showToast('有 ' + count + ' 篇草稿，可在「手账 → 草稿与回收站」续写', 'info', 5000);
     state.autoCompressVideo = Boolean(autoCompress);
     state.sortOrder = sortOrder === 'asc' ? 'asc' : 'desc';
+    try {
+      const last = sessionStorage.getItem('cute-reading');
+      if (spread.matches && state.diaries.some(d => d.id === last)) {
+        state.activeDiaryId = last;
+        const saved = JSON.parse(sessionStorage.getItem('cute-reading-position'));
+        if (saved?.id === last && Number.isFinite(saved.top)) readingPosition = saved;
+      }
+    } catch { /* 存储不可用时从首篇打开 */ }
     await loadBinding(savedBackup);
     bindGlobalEvents();
     render();
     const refresh = async (event) => {
       try {
+        if (event.data === 'backup-status' || event.type === 'focus') {
+          await loadBackupStatus();
+          renderBackupStatus();
+          updateSyncIndicator();
+        }
         if (event.data === 'vault') {
           location.reload();
           return;
@@ -521,8 +708,18 @@ function bindGlobalEvents() {
   document.getElementById('settingsModal').addEventListener('click', e => {
     if (e.target === e.currentTarget || e.target.closest('[data-close-modal]')) closeSettings();
   });
+  function rememberReading() {
+    if (!fullDiary || !spread.matches || state.currentView === 'editor') return;
+    try {
+      sessionStorage.setItem('cute-reading-position', JSON.stringify({ id: fullDiary.id, top: entryPage.scrollTop }));
+    } catch { /* 隐私模式下忽略滚动位置 */ }
+  }
+  window.addEventListener('pagehide', rememberReading);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) drafts.flush();
+    if (document.hidden) {
+      rememberReading();
+      drafts.flush();
+    }
   });
   document.getElementById('openHelpBtn').addEventListener('click', () => {
     closeSettings();
@@ -531,6 +728,11 @@ function bindGlobalEvents() {
   document.getElementById('openBackupBtn').addEventListener('click', () => openBackupModal());
 
   // 隐藏导入 input 监听器（清空 value 支持重复选择同一文件）
+  document.getElementById('verifyInput').onchange = e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (file) checkBackup(file);
+  };
   const importInput = document.getElementById('importInput');
   importInput.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
@@ -643,7 +845,7 @@ function updateSyncIndicator() {
   const history = document.getElementById('lastFileSync');
   if (history) {
     history.textContent = state.lastSyncAt && state.syncedRevision != null
-      ? `上次成功写入 ${formatDate(state.lastSyncAt)} ${formatTime(state.lastSyncAt)}` : '';
+      ? `上次成功写入 ${formatDate(state.lastSyncAt)} ${formatTime(state.lastSyncAt)}${state.syncDuration != null ? ' · 全量同步 ' + state.syncDuration + ' ms' : ''}` : '';
   }
   for (const id of ['syncNowBtn', 'bindFileBtn', 'grantPermBtn', 'unbindFileBtn', 'autoSyncCheckbox']) {
     const el = document.getElementById(id);
@@ -696,8 +898,10 @@ async function drainSyncQueue() {
           showToast('请在「备份」中重新授权本地文件', 'warning');
           return;
         }
+        const started = performance.now();
         const payload = await buildBackupPayload();
         const now = await writeBackupToHandle(handle, payload);
+        state.syncDuration = Math.round(performance.now() - started);
         state.lastSyncAt = now;
         state.syncedRevision = payload.revision;
         state.backupPermissionGranted = true;
@@ -743,7 +947,7 @@ async function confirmLeaveEditorIfDirty() {
     if (choice === 'keep' && !await drafts.flush()) return false;
     if (choice === 'discard') {
       try { await drafts.discard(); }
-      catch (err) { showToast(err.message, 'error'); return false; }
+      catch (err) { showToast(errorText(err), 'error'); return false; }
     }
   }
   cleanupEditorTempMedia();
@@ -768,7 +972,6 @@ async function navigateHome() {
   calendarMonth = null;
   if (!spread.matches) state.activeDiaryId = null;
   render();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 async function startNewDiary(date = new Date()) {
@@ -798,20 +1001,22 @@ async function openDiaryView(id, fromCalendar = false) {
   state.activeDiaryId = id;
   state.currentView = 'view';
   if (fromCalendar) {
+    listPosition = null;
     calendarMonth = null;
     revealDiary(id);
   }
   if (!spread.matches || fromCalendar || refreshUrls) render();
   else showSelectedEntry();
   if (spread.matches) {
+    timeline?.show(getFilteredDiaries().findIndex(d => d.id === id));
     timelinePage.querySelector('.diary-card[aria-current]')?.scrollIntoView({ block: 'nearest' });
   } else {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 }
 
-function openDiaryEditor(id) {
-  const diary = state.diaries.find((d) => d.id === id);
+function openDiaryEditor(id, diary = fullDiary) {
+  if (diary?.id !== id) return;
   if (!diary) return;
   state.activeDiaryId = id;
   state.editorDraft = {
@@ -857,10 +1062,10 @@ function getFilteredDiaries() {
     if (!query) return true;
 
     const title = (diary.title || '').toLowerCase();
-    const content = (diary.content || '').toLowerCase();
+    const content = diary.preview.toLowerCase();
     const dateStr = formatDate(diary.date).toLowerCase();
     const tagsMatch = (diary.tags || []).some((t) => t.toLowerCase().includes(query));
-    return title.includes(query) || content.includes(query) || dateStr.includes(normalizedQuery) || tagsMatch;
+    return matched.has(diary.id) || title.includes(query) || content.includes(query) || dateStr.includes(normalizedQuery) || tagsMatch;
   });
 
   return list.sort((a,b) => Number(!!b.pinned) - Number(!!a.pinned) || compareDiaryDates(a,b));
@@ -911,8 +1116,10 @@ const entryPage = document.getElementById('entryPage');
 const calendarToggle = document.getElementById('calendarToggle');
 let calendarMonth = null;
 let displayedDiary = null;
+let readingPosition = null;
 
 function render() {
+  rememberTimeline();
   if (refreshUrls && state.currentView !== 'editor') {
     revokeAllObjectUrls();
     refreshUrls = false;
@@ -951,12 +1158,13 @@ function render() {
 }
 
 function showSelectedEntry(filtered = getFilteredDiaries()) {
+  if (entryPage.hidden || state.currentView === 'editor') stopDetailMedia();
   const editing = state.currentView === 'editor';
   const nav = document.getElementById('pageNav');
   const label = document.getElementById('pageLabel');
   nav.hidden = !spread.matches || editing || !filtered.length;
   label.textContent = editing ? '正在书写' : state.diaries.length ? '日记内页' : '第一页';
-  if (entryPage.hidden || editing) displayedDiary = null;
+  if (entryPage.hidden || editing) displayedDiary = fullDiary = null;
   if (entryPage.hidden) return;
 
   // 默认翻开排序后的第一篇，用户明确选择的日记在筛选结果中时保持选中。
@@ -966,7 +1174,7 @@ function showSelectedEntry(filtered = getFilteredDiaries()) {
     state.activeDiaryId = filtered[0]?.id ?? null;
     if (!filtered.length) state.currentView = 'list';
   }
-  if (index >= visibleCount && !calendarMonth && !editing) updateDiaryListDOM(false, filtered);
+  if (index >= 0 && !calendarMonth && !editing && state.currentView === 'view' && displayedDiary !== filtered[index]) timeline?.show(index);
   timelinePage.querySelectorAll('.diary-card').forEach(card => {
     if (card.dataset.diaryId === state.activeDiaryId) card.setAttribute('aria-current', 'true');
     else card.removeAttribute('aria-current');
@@ -980,10 +1188,21 @@ function showSelectedEntry(filtered = getFilteredDiaries()) {
   }
   // 切换月历、时间线时保持同一篇正文的滚动位置和媒体播放进度。
   if (displayedDiary && displayedDiary === filtered[index]) return;
+  stopDetailMedia();
   displayedDiary = filtered[index] || null;
   entryPage.scrollTop = 0;
   if (index >= 0) {
-    renderDetailView(entryPage, filtered[index]);
+    const selected = filtered[index];
+    fullDiary = null;
+    entryPage.replaceChildren();
+    getDiary(selected.id).then(diary => {
+      if (displayedDiary !== selected || !diary || diary.deletedAt) return;
+      fullDiary = diary;
+      renderDetailView(entryPage, diary);
+      if (readingPosition?.id === diary.id) entryPage.scrollTop = readingPosition.top;
+      readingPosition = null;
+      try { sessionStorage.setItem('cute-reading', diary.id); } catch { /* 隐私模式 */ }
+    }).catch(err => showToast('正文读取失败：' + err.message, 'error'));
   } else {
     renderBlankPage();
   }
@@ -1112,12 +1331,20 @@ function getDateParts(dateStr) {
 }
 
 // -------------------- 列表视图 --------------------
-const PAGE_SIZE = 24;
-let visibleCount = 0, pageObserver, searchTimer, thumbObserver;
+let timeline, searchTimer, thumbObserver;
+let listPosition = null;
 function stopTimeline() {
-  pageObserver?.disconnect();
+  timeline?.close();
+  timeline = null;
   thumbObserver?.disconnect();
   clearTimeout(searchTimer);
+}
+
+function rememberTimeline() {
+  if (!timeline) return;
+  const top = spread.matches ? timelinePage.getBoundingClientRect().top : 0;
+  const first = [...timelinePage.querySelectorAll('.diary-card')].find(el => el.getBoundingClientRect().bottom > top);
+  if (first) listPosition = { id: first.dataset.diaryId, offset: first.getBoundingClientRect().top - top };
 }
 
 function renderListView(container, filtered) {
@@ -1156,10 +1383,13 @@ function renderListView(container, filtered) {
     state.searchQuery = e.target.value;
     searchClearBtn.hidden = !state.searchQuery;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(updateDiaryListDOM, 200);
+    matched.clear();
+    querySeq++;
+    searchTimer = setTimeout(searchText, 200);
   });
   searchClearBtn.addEventListener('click', () => {
     state.searchQuery = '';
+    querySeq++;
     searchInput.value = '';
     searchClearBtn.hidden = true;
     searchInput.focus();
@@ -1217,7 +1447,7 @@ function updateDiaryListDOM(syncPreview = true, filtered = getFilteredDiaries())
   if (!listEl) return;
 
   stopTimeline();
-  visibleCount = 0;
+  if (syncPreview) listPosition = null;
   updateActiveFiltersBar();
   if (syncPreview) {
     timelinePage.scrollTop = 0;
@@ -1271,18 +1501,28 @@ function updateDiaryListDOM(syncPreview = true, filtered = getFilteredDiaries())
     return;
   }
 
-  listEl.replaceChildren();
-  const index = filtered.findIndex(d => d.id === state.activeDiaryId);
-  appendPage(listEl, filtered, Math.max(PAGE_SIZE, index + 1));
+  const active = filtered.findIndex(d => d.id === state.activeDiaryId);
+  const saved = listPosition ? filtered.findIndex(d => d.id === listPosition.id) : -1;
+  const start = saved >= 0 ? saved : active;
+  timeline = mountTimeline(listEl, filtered, start, fillTimelinePage, node => {
+    node.querySelectorAll('[data-thumb-id]').forEach(img => thumbObserver?.unobserve(img.parentElement));
+  });
+  if (start >= 0 && !syncPreview) {
+    const card = listEl.querySelector(`[data-diary-id="${CSS.escape(filtered[start].id)}"]`);
+    if (card && saved >= 0) {
+      const top = spread.matches ? timelinePage.getBoundingClientRect().top : 0;
+      const delta = card.getBoundingClientRect().top - top - listPosition.offset;
+      if (spread.matches) timelinePage.scrollTop += delta;
+      else window.scrollBy({ top: delta, behavior: 'instant' });
+    } else if (card && start > 0 && spread.matches) {
+      card.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
+  }
+  listPosition = null;
   if (syncPreview) showSelectedEntry(filtered);
 }
 
-function appendPage(listEl, filtered, count) {
-  pageObserver?.disconnect();
-  listEl.querySelector('#loadMore')?.remove();
-  const page = document.createElement('div');
-  const batch = filtered.slice(visibleCount, visibleCount + count);
-  visibleCount += batch.length;
+function fillTimelinePage(page, batch) {
   // 按年月分组渲染手账时间线
   const groups = [];
   const groupMap = new Map();
@@ -1311,7 +1551,7 @@ function appendPage(listEl, filtered, count) {
         ${group.items.map(({ diary, parts }) => {
           const mood = getMoodByEmoji(diary.mood);
           const weather = getWeatherByEmoji(diary.weather);
-          const preview = (diary.content || '').slice(0, 140);
+          const preview = diary.preview;
           const media = diary.media || [];
           const shownMedia = media.slice(0, 4);
           const extraCount = media.length - shownMedia.length;
@@ -1406,33 +1646,11 @@ function appendPage(listEl, filtered, count) {
     });
   });
 
-  const previous = listEl.lastElementChild;
-  const first = page.firstElementChild;
-  if (previous && first && previous.dataset.month === first.dataset.month) {
-    previous.querySelector('.timeline-entries').append(...first.querySelector('.timeline-entries').children);
-    previous.querySelector('.month-count').textContent = previous.querySelectorAll('.diary-card').length + ' 篇';
-    first.remove();
-  }
-  listEl.append(...page.children);
-  hydrateThumbnails(listEl);
-  if (visibleCount < filtered.length) {
-    const next = document.createElement('button');
-    next.id = 'loadMore';
-    next.className = 'btn btn-paper btn-sm';
-    next.textContent = '继续翻阅 · ' + visibleCount + ' / ' + filtered.length;
-    listEl.append(next);
-    next.onclick = () => appendPage(listEl, filtered, PAGE_SIZE);
-    if ('IntersectionObserver' in window) {
-      pageObserver = new IntersectionObserver(entries => {
-        if (next.isConnected && entries.some(e => e.isIntersecting)) next.click();
-      }, { rootMargin: '160px' });
-      pageObserver.observe(next);
-    }
-  }
+  hydrateThumbnails(page);
 }
 
 function hydrateThumbnails(rootEl) {
-  const lazy = rootEl.id === 'diaryListContainer' && 'IntersectionObserver' in window;
+  const lazy = rootEl.classList.contains('timeline-chunk') && 'IntersectionObserver' in window;
   if (lazy && !thumbObserver) {
     thumbObserver = new IntersectionObserver(entries => {
       for (const { target, isIntersecting } of entries) {
@@ -1731,367 +1949,6 @@ function renderEditorTags() {
 }
 
 // ==================== 串行上传队列 ====================
-function enqueueMediaFiles(files) {
-  let accepted = 0;
-  files.forEach((file) => {
-    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-      showToast(`已跳过不支持的文件：${file.name}`, 'warning');
-      return;
-    }
-    state.uploadQueue.push({
-      queueId: generateId('q'),
-      file,
-      name: file.name,
-      size: file.size,
-      status: 'pending', // 'pending' | 'processing' | 'done' | 'error' | 'canceled'
-      progress: 0,
-      error: '',
-      controller: null
-    });
-    accepted += 1;
-  });
-
-  if (accepted === 0) return;
-  drafts.changed();
-  renderUploadQueue();
-  processUploadQueue();
-}
-
-async function processUploadQueue() {
-  if (state.queueProcessing) return;
-  state.queueProcessing = true;
-
-  try {
-    while (true) {
-      const next = state.uploadQueue.find((item) => item.status === 'pending');
-      if (!next) break;
-
-      next.status = 'processing';
-      next.progress = 0;
-      next.error = '';
-      next.controller = new AbortController();
-      renderUploadQueue();
-
-      try {
-        const record = await prepareMediaFromFile(next.file, {
-          autoCompress: state.autoCompressVideo,
-          compressThreshold: COMPRESS_THRESHOLD_BYTES,
-          signal: next.controller.signal,
-          onProgress: (pct) => {
-            next.progress = pct;
-            updateQueueItemDOM(next);
-          }
-        });
-
-        // 提前注册预览 ObjectURL
-        registerTempObjectUrl(`${record.id}:full`, record.blob);
-        if (record.thumbBlob) {
-          registerTempObjectUrl(`${record.id}:thumb`, record.thumbBlob);
-        }
-
-        state.editorPendingRecords.set(record.id, record);
-        state.editorMedia.push({
-          id: record.id,
-          type: record.type,
-          name: record.name,
-          size: record.size,
-          mimeType: record.mimeType,
-          duration: record.duration,
-          compressed: record.compressed,
-          isNew: true
-        });
-        drafts.changed();
-
-        next.status = 'done';
-        next.progress = 100;
-        if (record.audioWarning) {
-          showToast(`${next.name}：${record.audioWarning}`, 'warning', 4000);
-        } else if (record.compressed) {
-          showToast(`视频已压缩并保留音轨：${formatFileSize(next.size)} → ${formatFileSize(record.size)}`, 'success');
-        }
-        renderEditorMedia();
-      } catch (err) {
-        if (err.name === 'AbortError') {
-          next.status = 'canceled';
-          next.error = '已取消';
-        } else {
-          console.error('处理文件失败:', err);
-          next.status = 'error';
-          next.error = err.message || '处理失败';
-          showToast(`上传失败：${next.name}（${next.error}）`, 'error', 4000);
-        }
-      } finally {
-        next.controller = null;
-        renderUploadQueue();
-      }
-    }
-  } finally {
-    state.queueProcessing = false;
-    // 自动清理已完成的队列条目，保持界面清爽
-    setTimeout(() => {
-      if (!state.queueProcessing && state.currentView === 'editor') {
-        state.uploadQueue = state.uploadQueue.filter((item) => item.status === 'error');
-        renderUploadQueue();
-      }
-    }, 1800);
-  }
-}
-
-function cancelAllUploadTasks() {
-  state.uploadQueue.forEach((item) => {
-    if (item.status === 'pending') item.status = 'canceled';
-    if (item.status === 'processing' && item.controller) {
-      item.controller.abort();
-    }
-  });
-}
-
-function updateQueueItemDOM(item) {
-  const el = document.querySelector(`[data-queue-id="${CSS.escape(item.queueId)}"]`);
-  if (!el) return;
-  const statusEl = el.querySelector('.queue-status');
-  const barEl = el.querySelector('.progress-bar');
-  if (statusEl && item.status === 'processing') {
-    const isVideo = item.file.type.startsWith('video/');
-    const label = isVideo && state.autoCompressVideo && item.size >= COMPRESS_THRESHOLD_BYTES
-      ? `压缩中 ${item.progress}%`
-      : `处理中 ${item.progress}%`;
-    statusEl.textContent = label;
-  }
-  if (barEl) barEl.style.width = `${item.progress}%`;
-}
-
-function renderUploadQueue() {
-  const container = document.getElementById('uploadQueueContainer');
-  if (!container) return;
-
-  if (state.uploadQueue.length === 0) {
-    container.innerHTML = '';
-    return;
-  }
-
-  container.innerHTML = state.uploadQueue.map((item) => {
-    const isVideo = item.file.type.startsWith('video/');
-    let statusText = '等待中';
-    let statusClass = '';
-    if (item.status === 'processing') {
-      statusText = isVideo && state.autoCompressVideo && item.size >= COMPRESS_THRESHOLD_BYTES
-        ? `压缩中 ${item.progress}%`
-        : `处理中 ${item.progress}%`;
-    } else if (item.status === 'done') {
-      statusText = '已完成 ✓';
-      statusClass = 'done';
-    } else if (item.status === 'error') {
-      statusText = `失败：${item.error}`;
-      statusClass = 'error';
-    } else if (item.status === 'canceled') {
-      statusText = '已取消';
-    }
-
-    return `
-      <div class="queue-item" data-queue-id="${escapeHtml(item.queueId)}">
-        <div class="queue-item-top">
-          <span class="queue-name" title="${escapeHtml(item.name)}">${isVideo ? '🎬' : '🖼️'} ${escapeHtml(item.name)} (${escapeHtml(formatFileSize(item.size))})</span>
-          <span class="queue-status ${statusClass}">${escapeHtml(statusText)}</span>
-          <div class="queue-actions">
-            ${item.status === 'processing' || item.status === 'pending' ? `
-              <button type="button" class="mini-btn" data-cancel-queue="${escapeHtml(item.queueId)}">取消</button>
-            ` : ''}
-            ${item.status === 'error' ? `
-              <button type="button" class="mini-btn" data-retry-queue="${escapeHtml(item.queueId)}">重试</button>
-              <button type="button" class="mini-btn" data-dismiss-queue="${escapeHtml(item.queueId)}">关闭</button>
-            ` : ''}
-          </div>
-        </div>
-        ${item.status === 'processing' || item.status === 'pending' ? `
-          <div class="progress-track">
-            <div class="progress-bar" style="width: ${item.progress}%"></div>
-          </div>
-        ` : ''}
-      </div>
-    `;
-  }).join('');
-
-  container.querySelectorAll('[data-cancel-queue]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = state.uploadQueue.find((i) => i.queueId === btn.dataset.cancelQueue);
-      if (!target) return;
-      if (target.status === 'pending') {
-        target.status = 'canceled';
-        renderUploadQueue();
-      } else if (target.controller) {
-        target.controller.abort();
-      }
-    });
-  });
-
-  container.querySelectorAll('[data-retry-queue]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = state.uploadQueue.find((i) => i.queueId === btn.dataset.retryQueue);
-      if (!target) return;
-      target.status = 'pending';
-      target.progress = 0;
-      target.error = '';
-      renderUploadQueue();
-      processUploadQueue();
-    });
-  });
-
-  container.querySelectorAll('[data-dismiss-queue]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.uploadQueue = state.uploadQueue.filter((i) => i.queueId !== btn.dataset.dismissQueue);
-      renderUploadQueue();
-    });
-  });
-}
-
-function renderEditorMedia() {
-  const container = document.getElementById('uploadedFilesContainer');
-  if (!container) return;
-
-  if (state.editorMedia.length === 0) {
-    container.innerHTML = '';
-    return;
-  }
-
-  container.innerHTML = state.editorMedia.map((m, idx) => {
-    const isCompressing = state.compressingMediaId === m.id;
-    return `
-      <div class="uploaded-card" data-media-card="${escapeHtml(m.id)}">
-        <div class="uploaded-preview" data-editor-preview="${idx}" title="点击预览 ${escapeHtml(m.name)}">
-          ${m.type === 'video' ? `
-            <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}" hidden>
-            <span class="thumb-video-placeholder" data-fallback-id="${escapeHtml(m.id)}">🎬</span>
-            <span class="video-badge">
-              <span>▶</span>
-              <span>${escapeHtml(m.duration ? formatDuration(m.duration) : '视频')}</span>
-            </span>
-          ` : `
-            <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}">
-          `}
-        </div>
-        <button type="button" class="uploaded-remove" data-remove-media="${idx}" aria-label="移除媒体">×</button>
-        <div class="uploaded-meta">
-          <span class="uploaded-size">${escapeHtml(formatFileSize(m.size))}${m.compressed ? ' · 已压' : ''}</span>
-          ${m.type === 'video' ? `
-            <button type="button" class="compress-inline-btn" data-compress-media="${escapeHtml(m.id)}" ${state.compressingMediaId ? 'disabled' : ''}>
-              ${isCompressing ? '压缩中…' : '压缩'}
-            </button>
-          ` : ''}
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  container.querySelectorAll('[data-remove-media]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const idx = Number(btn.dataset.removeMedia);
-      const removed = state.editorMedia.splice(idx, 1)[0];
-      if (!removed) return;
-      if (state.editorPendingRecords.has(removed.id)) {
-        state.editorPendingRecords.delete(removed.id);
-        revokeMediaObjectUrl(removed.id);
-      }
-      drafts.changed();
-      renderEditorMedia();
-    });
-  });
-
-  container.querySelectorAll('[data-editor-preview]').forEach((el) => {
-    el.addEventListener('click', () => {
-      const idx = Number(el.dataset.editorPreview) || 0;
-      openLightbox(state.editorMedia, idx);
-    });
-  });
-
-  container.querySelectorAll('[data-compress-media]').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      compressSingleEditorVideo(btn.dataset.compressMedia);
-    });
-  });
-
-  hydrateThumbnails(container);
-}
-
-async function compressSingleEditorVideo(mediaId) {
-  if (state.compressingMediaId) return;
-  const meta = state.editorMedia.find((m) => m.id === mediaId);
-  if (!meta) return;
-
-  const sourceRecord = state.editorPendingRecords.get(mediaId) || await getMediaRecord(mediaId);
-  if (!sourceRecord || !sourceRecord.blob) {
-    showToast('未找到原视频数据', 'error');
-    return;
-  }
-
-  state.compressingMediaId = mediaId;
-  renderEditorMedia();
-
-  const btn = document.querySelector(`[data-compress-media="${CSS.escape(mediaId)}"]`);
-  try {
-    const result = await compressVideoWithAudio(sourceRecord.blob, {
-      onProgress: (pct) => {
-        if (btn) btn.textContent = `${pct}%`;
-      }
-    });
-
-    if (result.blob.size >= sourceRecord.blob.size) {
-      showToast('压缩后体积未减小，已保留原视频', 'info');
-      return;
-    }
-
-    const newMeta = await extractVideoMetadata(result.blob);
-    const oldSize = sourceRecord.blob.size;
-    const ext = result.mimeType.includes('mp4') ? 'mp4' : 'webm';
-    const newName = (sourceRecord.name || 'video').replace(/\.[^.]+$/, '') + `_compressed.${ext}`;
-
-    const newRecord = {
-      id: meta.isNew ? mediaId : generateId('vid'),
-      blob: result.blob,
-      thumbBlob: newMeta.thumbBlob || sourceRecord.thumbBlob || null,
-      type: 'video',
-      mimeType: result.mimeType,
-      name: newName,
-      size: result.blob.size,
-      duration: newMeta.duration || sourceRecord.duration || null,
-      createdAt: new Date().toISOString()
-    };
-
-    if (meta.isNew) {
-      revokeMediaObjectUrl(mediaId);
-    }
-
-    registerTempObjectUrl(`${newRecord.id}:full`, newRecord.blob);
-    if (newRecord.thumbBlob) {
-      registerTempObjectUrl(`${newRecord.id}:thumb`, newRecord.thumbBlob);
-    }
-
-    state.editorPendingRecords.set(newRecord.id, newRecord);
-    meta.id = newRecord.id;
-    meta.name = newRecord.name;
-    meta.size = newRecord.size;
-    meta.mimeType = newRecord.mimeType;
-    meta.duration = newRecord.duration;
-    meta.compressed = true;
-    meta.isNew = true;
-    drafts.changed();
-
-    if (result.audioWarning) {
-      showToast(`已压缩（${formatFileSize(oldSize)} → ${formatFileSize(newRecord.size)}），注意：${result.audioWarning}`, 'warning', 4500);
-    } else {
-      showToast(`压缩完成（保留音轨）：${formatFileSize(oldSize)} → ${formatFileSize(newRecord.size)}`, 'success');
-    }
-  } catch (err) {
-    console.error('手动压缩失败:', err);
-    showToast(`压缩失败：${err.message}`, 'error', 4000);
-  } finally {
-    state.compressingMediaId = null;
-    renderEditorMedia();
-  }
-}
-
 async function saveCurrentDiary() {
   if (state.saving) return;
   if (state.queueProcessing || state.compressingMediaId) {
@@ -2121,6 +1978,7 @@ async function saveCurrentDiary() {
     date: draft.date || now,
     createdAt: existing ? (existing.createdAt || existing.date) : now,
     updatedAt: now,
+    ...(existing?.copiedFrom ? { copiedFrom: existing.copiedFrom } : {}),
     ...(existing?.favorite ? { favorite: true } : {}),
     ...(existing?.pinned ? { pinned: true } : {}),
     ...(existing?.pendingMedia ? { pendingMedia: existing.pendingMedia } : {}),
@@ -2146,7 +2004,7 @@ async function saveCurrentDiary() {
       draft: await drafts.settle(), expected: existing, diary: diaryRecord, records: [...state.editorPendingRecords.values()]
     });
     result.removed.forEach(revokeMediaObjectUrl);
-    acceptLibrary(result);
+    await acceptChange(result);
     cleanupEditorTempMedia();
     calendarMonth = null;
     revealDiary(diaryRecord.id);
@@ -2160,7 +2018,7 @@ async function saveCurrentDiary() {
     afterChange();
   } catch (err) {
     console.error('保存日记失败:', err);
-    showToast(`保存失败：${err.message}`, 'error', 4500);
+    showToast(`保存失败：${errorText(err)}`, 'error', 4500);
   } finally {
     document.getElementById('app').inert = false;
     state.saving = false;
@@ -2181,6 +2039,7 @@ function renderDetailView(container, diary) {
       <div class="panel-topbar">
         <button type="button" class="btn btn-paper btn-sm" id="detailBackBtn">← 返回</button>
         <div class="panel-actions">
+          <button type="button" id="historyBtn" class="btn btn-paper btn-sm">历史${diary.history?.length ? ' ' + diary.history.length : ''}</button>
           <button type="button" id="favoriteBtn" class="btn btn-paper btn-sm" aria-pressed="${!!diary.favorite}">${diary.favorite ? '★ 已收藏' : '☆ 收藏'}</button>
           <button type="button" id="pinBtn" class="btn btn-paper btn-sm" aria-pressed="${!!diary.pinned}">${diary.pinned ? '取消置顶' : '置顶'}</button>
           <button type="button" class="btn btn-secondary btn-sm" id="detailEditBtn">✎ 编辑</button>
@@ -2248,13 +2107,23 @@ function renderDetailView(container, diary) {
       button.disabled = true;
       try {
         const result = await changeDiary({ expected: diary, diary: { ...diary, [flag]: !diary[flag] } });
-        acceptLibrary(result);
+        await acceptChange(result);
         render();
         afterChange();
-      } catch (err) { showToast(err.message, 'error'); }
+      } catch (err) { showToast(errorText(err), 'error'); }
       finally { button.disabled = false; }
     };
   }
+  document.getElementById('historyBtn').onclick = async () => {
+    const previous = await historyDialog(diary, showDialog);
+    if (!previous || state.currentView === 'editor') return;
+    if (fullDiary !== diary) return showToast('日记已更新，请重新查看历史', 'warning');
+    const { title, content, tags } = previous;
+    openDiaryEditor(diary.id, { ...diary, title, content, tags });
+    state.editorOriginal = diary;
+    drafts.changed();
+    showToast('已载入历史文字，保存后生效');
+  };
   document.getElementById('detailEditBtn').addEventListener('click', () => openDiaryEditor(diary.id));
   document.getElementById('detailDeleteBtn').addEventListener('click', () => deleteCurrentDiary(diary.id));
 
@@ -2278,30 +2147,53 @@ function renderDetailView(container, diary) {
   hydrateDetailMedia(container).catch(() => showToast('附件读取失败，请在「备份」中检查媒体完整性', 'warning'));
 }
 
-async function hydrateDetailMedia(rootEl) {
-  const imgs = rootEl.querySelectorAll('img[data-full-img-id]');
-  for (const img of imgs) {
-    if (!img.isConnected) return;
-    const url = await getMediaObjectUrl(img.dataset.fullImgId, { thumb: false });
-    if (url && img.isConnected) img.src = url;
-  }
+let detailObserver;
+function stopDetailMedia() {
+  detailObserver?.disconnect();
+  detailObserver = null;
+  entryPage.querySelectorAll('[data-full-video-id]').forEach(releaseVideo);
+}
 
-  const videos = rootEl.querySelectorAll('video[data-full-video-id]');
-  for (const video of videos) {
-    if (!video.isConnected) return;
-    const id = video.dataset.fullVideoId;
-    const [fullUrl, thumbUrl] = await Promise.all([
-      getMediaObjectUrl(id, { thumb: false }),
-      getMediaObjectUrl(id, { thumb: true })
-    ]);
-    if (!video.isConnected) return;
-    if (thumbUrl) video.poster = thumbUrl;
-    if (fullUrl) video.src = fullUrl;
+function releaseVideo(video) {
+  delete video.dataset.visible;
+  if (!video.hasAttribute('src')) return;
+  video.pause();
+  if (video.currentTime) video.dataset.progress = String(video.currentTime);
+  video.removeAttribute('src');
+  video.load();
+  revokeMediaObjectUrl(video.dataset.fullVideoId + ':full');
+}
+
+async function hydrateDetailMedia(rootEl) {
+  async function load(el) {
+    if (!el.isConnected || el.getAttribute('src')) return;
+    const id = el.dataset.fullVideoId || el.dataset.fullImgId;
+    const video = !!el.dataset.fullVideoId;
+    el.dataset.visible = '1';
+    const url = await getMediaObjectUrl(id);
+    if (!el.isConnected || !el.dataset.visible || !url) return;
+    if (video && el.dataset.progress) {
+      el.onloadedmetadata = () => { el.currentTime = Number(el.dataset.progress); };
+    }
+    el.src = url;
   }
+  const elements = rootEl.querySelectorAll('[data-full-img-id],[data-full-video-id]');
+  if (!('IntersectionObserver' in window)) {
+    for (const el of elements) await load(el);
+    return;
+  }
+  detailObserver = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!target.isConnected) continue;
+      if (!isIntersecting && target.dataset.fullVideoId) releaseVideo(target);
+      if (isIntersecting) load(target).catch(() => showToast('附件读取失败，请检查媒体完整性', 'warning'));
+    }
+  }, { rootMargin: '240px' });
+  for (const el of elements) detailObserver.observe(el);
 }
 
 async function deleteCurrentDiary(id) {
-  const target = state.diaries.find((d) => d.id === id);
+  const target = fullDiary?.id === id ? fullDiary : null;
   if (!target) return;
 
   const ok = await confirmAction({
@@ -2316,7 +2208,7 @@ async function deleteCurrentDiary(id) {
   try {
     const result = await changeDiary({ expected: target, diary: { ...target, deletedAt: Date.now() } });
     result.removed.forEach(revokeMediaObjectUrl);
-    acceptLibrary(result);
+    await acceptChange(result);
     state.activeDiaryId = null;
     state.currentView = 'list';
     showToast('已移入回收站，30 天内可恢复', 'success');
@@ -2324,7 +2216,7 @@ async function deleteCurrentDiary(id) {
     afterChange();
   } catch (err) {
     console.error('删除失败:', err);
-    showToast(`删除失败：${err.message}`, 'error');
+    showToast(`删除失败：${errorText(err)}`, 'error');
   }
 }
 
@@ -2421,14 +2313,24 @@ async function openBackupModal() {
       <label class="review-line">有新内容时提醒备份
         <select id="reminderDays">${[7,14,30,0].map(n => `<option value="${n}" ${reminderDays === n ? 'selected' : ''}>${n ? n + ' 天' : '关闭'}</option>`).join('')}</select>
       </label>
-      <p class="backup-note">上次生成完整备份 · ${lastBackup ? formatDate(lastBackup.time) : '暂无记录'}。请另存副本，清除网站数据也会移除持久存储。</p>
+      <p>清除网站数据也会移除持久存储，请另存独立副本。</p>
       <p class="backup-note" role="status" id="mediaCheckResult"></p>
       <button type="button" class="btn btn-soft btn-sm" id="exportPartialBtn" hidden>导出可用内容（不完整）</button>
     </div>
 
     <div class="backup-section">
+      <h3>备份记录与校验</h3>
+      <p id="backupStatus" role="status"></p>
+      <div class="backup-btn-row">
+        <button class="btn btn-primary btn-sm" id="confirmDownloadBtn" hidden>已确认保存到本机</button>
+        <button class="btn btn-paper btn-sm" id="verifyBackupBtn">校验已有文件</button>
+      </div>
+      <p class="backup-note">只读检查备份，并与本机已保存日记和附件逐一比较。不会导入文件。</p>
+      <p id="verifyResult" role="status"></p>
+    </div>
+    <div class="backup-section">
       <h3>${secure ? '导出加密备份' : '导出完整备份'}</h3>
-      <p>${secure ? '使用当前日记本密码加密。明文导出与文件同步已关闭。' : 'ZIP 保留原始附件，也可以为备份单独设置密码。'}仅包含已保存日记，不含草稿和回收站。</p>
+      <p>${secure ? '使用当前日记本密码加密。明文导出与文件同步已关闭。' : 'ZIP 保留原始附件，也可以为备份单独设置密码。'}仅包含已保存日记，不含草稿、回收站及历史。</p>
       <div class="backup-btn-row">
         ${secure ? '' : '<button class="btn btn-primary btn-sm" id="exportZipBtn">下载 ZIP</button>'}
         <button class="btn btn-secondary btn-sm" id="exportEncryptedBtn">加密下载 .cdiary</button>
@@ -2446,8 +2348,19 @@ async function openBackupModal() {
     </div>
 
     <div class="backup-section">
+      <h3>整库迁移</h3>
+      <p>始终加密。除已保存日记和附件外，勾选需要带走的内容。不会复制本机密码或同步文件授权。</p>
+      <div class="move-options">
+        <label><input type="checkbox" id="moveDrafts"> 草稿和待存附件</label>
+        <label><input type="checkbox" id="moveTrash"> 回收站</label>
+        <label><input type="checkbox" id="moveHistory"> 文字历史</label>
+        <label><input type="checkbox" id="movePrefs"> 主题和偏好</label>
+      </div>
+      <button class="btn btn-primary btn-sm" id="exportMigration">下载加密迁移文件</button>
+    </div>
+    <div class="backup-section">
       <h3>📥 导入备份文件</h3>
-      <p>兼容旧版 <code>diary_data.json</code> 和新版备份。合并时保留本机文字，补回缺失的附件。覆盖会替换所有日记、回收站和媒体。</p>
+      <p>兼容旧版 <code>diary_data.json</code> 和新版备份。先预览，再选择要合并的日记和冲突处理方式。覆盖会替换本机日记、历史、回收站和附件。</p>
       <div class="backup-btn-row">
         <button type="button" class="btn btn-secondary btn-sm" id="modalImportBtn">导入 JSON / ZIP / .cdiary</button>
       </div>
@@ -2486,6 +2399,14 @@ async function openBackupModal() {
     </div>
   `;
 
+  renderBackupStatus();
+  document.getElementById('exportMigration').onclick = () => exportMigration();
+  document.getElementById('verifyBackupBtn').onclick = () => document.getElementById('verifyInput').click();
+  document.getElementById('confirmDownloadBtn').onclick = async () => {
+    const pending = generated;
+    if (!pending) return;
+    await recordBackup(pending.revision, 'confirmed');
+  };
   document.getElementById('persistBtn')?.addEventListener('click', async e => {
     const result = await navigator.storage.persist().catch(() => false);
     document.getElementById('persistStatus').textContent = result ? '已启用持久存储' : '浏览器暂未批准，建议定期备份';
@@ -2590,7 +2511,7 @@ async function openBackupModal() {
   });
 }
 
-async function handleArchive(encrypted, allowPartial = false, direct = false) {
+async function handleArchive(encrypted, allowPartial = false, direct = false, scope = null) {
   let writable;
   const status = document.getElementById('archiveStatus');
   const note = text => { if (status) status.textContent = text; };
@@ -2600,19 +2521,19 @@ async function handleArchive(encrypted, allowPartial = false, direct = false) {
       '至少 8 位。导入此文件时需要这个密码，请单独妥善保管。', { create: true }) : null;
     if (encrypted && !isEncrypted() && !password) return false;
     const ext = encrypted ? '.cdiary' : '.zip';
-    const suggestedName = backupFileName(allowPartial ? 'partial' : 'backup').replace('.json', ext);
+    const suggestedName = backupFileName(scope ? 'migration' : allowPartial ? 'partial' : 'backup').replace('.json', ext);
     if (direct) {
       const handle = await window.showSaveFilePicker({ suggestedName });
       writable = await handle.createWritable();
     }
     note('正在打包日记与附件…');
     const result = await exportArchive({
-      password, allowPartial, write: writable ? bytes => writable.write(bytes) : null,
+      password, allowPartial, scope, write: writable ? bytes => writable.write(bytes) : null,
       progress: (i, n) => note('已处理 ' + i + ' / ' + n + ' 个附件')
     });
     if (writable) await writable.close();
     else downloadBlob(result.blob, suggestedName);
-    if (!result.partial) recordBackup(result.revision);
+    if (!result.partial) await recordBackup(result.revision, writable ? 'written' : 'generated');
     const message = result.partial ? '仅备份了可用内容，请保留原文件。' :
       writable ? '已写入备份文件' : '备份已生成，请确认下载完成';
     note(message);
@@ -2652,11 +2573,10 @@ async function handleExport(includeMedia, allowPartial = false) {
       }
     });
 
-    const jsonString = JSON.stringify(payload, null, 2);
-    const blob = new Blob([jsonString], { type: 'application/json' });
+    const blob = await fileJobs.run('json', payload);
     const prefix = payload.incomplete ? 'backup_partial' : includeMedia ? 'backup' : 'text';
     downloadBlob(blob, backupFileName(prefix, payload.exportedAt));
-    if (includeMedia && !payload.incomplete) recordBackup(payload.revision);
+    if (includeMedia && !payload.incomplete) await recordBackup(payload.revision);
 
     if (payload.incomplete) showToast('已生成不完整备份，仅包含文字和可用附件。请保留原备份。', 'warning', 5000);
     else showToast(`已生成备份（${formatFileSize(blob.size)}），请确认下载完成`, 'success');
@@ -2679,77 +2599,48 @@ async function handleImportFile(file) {
     return;
   }
   try {
-    showToast('正在解析备份文件…', 'info', 2000);
-    const parsed = await readBackup(file, () => askPassword('解密备份', '请输入生成这份备份时使用的密码。'));
+    showToast('正在解析备份文件…', 'info', 1500);
+    const parsed = await readBackup(file, requestFilePassword);
     if (!parsed) return;
-    const importedCount = parsed.diaries.length;
-    const current = await getLibrary();
-    const currentCount = current.diaries.length;
-    let notice = '合并将保留本机正文并补回缺失的附件。';
-    if (parsed.light) notice = '这是轻量备份，不含附件。覆盖会删除本机照片和视频。';
-    if (parsed.incomplete) notice = '这是不完整备份。建议合并，覆盖会丢失文件中未包含的本机附件。';
-
-    if (parsed.encrypted && !isEncrypted()) notice += '\n当前本机未开启加密，导入后将以明文保存。' +
-      (state.autoSyncEnabled ? '已绑定的文件也将同步明文数据。' : '');
-    if (current.trash.length) notice += '\n覆盖也将清空回收站中的 ' + current.trash.length + ' 篇日记。';
-    const choice = await showDialog({
-      title: '📥 选择导入方式',
-      message: `在「${file.name}」中发现 ${importedCount} 篇日记（含 ${parsed.mediaRecords.length} 个媒体文件）。\n当前本机已有 ${currentCount} 篇日记。\n\n${notice}`,
-      buttons: [
-        { label: '取消', value: 'cancel', variant: 'btn-soft' },
-        { label: '合并并补齐附件', value: 'merge', variant: 'btn-primary' },
-        { label: '覆盖全部数据', value: 'replace', variant: 'btn-danger' }
-      ]
+    const imported = await reviewImport(parsed, file.name, {
+      show: showDialog, confirm: confirmAction, secure: isEncrypted(), lock: withSyncLock,
+      busy: () => state.currentView === 'editor',
+      organize: () => {
+        document.getElementById('backupModal').classList.remove('active');
+        openSettings('recover');
+      },
+      backup: special => special ? exportMigration(true) : handleExport(true)
     });
-
-    if (choice !== 'merge' && choice !== 'replace') return;
-
-    if (choice === 'replace' && currentCount + current.trash.length > 0) {
-      const safety = await showDialog({
-        title: '覆盖前备份本机日记',
-        message: `将替换本机 ${currentCount} 篇日记和全部附件。建议先下载独立的完整备份。` +
-          (state.autoSyncEnabled ? '覆盖后，自动同步也会更新绑定的文件。' : ''),
-        buttons: [
-          { label: '取消', value: 'cancel', variant: 'btn-soft' },
-          { label: '跳过备份', value: 'skip', variant: 'btn-danger' },
-          { label: '先下载完整备份', value: 'backup', variant: 'btn-primary' }
-        ]
-      });
-      if (safety !== 'skip' && safety !== 'backup') return;
-      if (safety === 'backup' && !await handleExport(true)) return;
-      const confirmed = await confirmAction({
-        title: '确认覆盖全部数据',
-        message: (safety === 'backup' ? '请确认安全备份已下载并妥善保存。' : '') +
-          `本机数据将被替换为 ${importedCount} 篇日记和 ${parsed.mediaRecords.length} 个附件，此操作无法撤销。`,
-        confirmLabel: '确认覆盖',
-        danger: true
-      });
-      if (!confirmed) return;
+    if (!imported) return;
+    const { result, mode, pauseSync, preferences } = imported;
+    if (pauseSync) {
+      await loadBinding(await getSavedBackupHandle());
+      updates?.postMessage('binding');
     }
-
-    if (state.currentView === 'editor') return;
-    const result = await applyImportedData({
-      ...parsed, mode: choice, expectedRevision: current.revision
-    });
-
-    acceptLibrary(result, true);
+    if (preferences) {
+      state.sortOrder = preferences.sortOrder;
+      state.autoCompressVideo = preferences.autoCompressVideo;
+      idleMinutes = preferences.idleMinutes;
+      reminderDays = preferences.reminderDays;
+      selectTheme(preferences.theme);
+      try { localStorage.setItem('cute-diary-theme', preferences.theme); } catch { /* 本页仍可切换主题 */ }
+    }
     state.searchQuery = state.collection = state.moodFilter = state.tagFilter = '';
+    acceptLibrary(await getTimeline(), true);
     calendarMonth = null;
     document.getElementById('backupModal').classList.remove('active');
     state.currentView = 'list';
     state.activeDiaryId = null;
     render();
-
-    if (choice === 'merge') {
-      showToast(`新增 ${result.addedCount} 篇日记，补回 ${result.repairedCount} 个附件`, 'success');
+    await updateDraftNotice();
+    if (mode === 'merge') {
+      showToast(`新增 ${result.addedCount} 篇，更新 ${result.updatedCount} 篇，补回 ${result.repairedCount} 个附件`, 'success');
     } else {
-      showToast(`已导入 ${result.diaries.length} 篇日记和 ${parsed.mediaRecords.length} 个附件`, 'success');
+      showToast(`已恢复 ${result.diaries.length} 篇日记和 ${parsed.mediaRecords.length} 个附件`, 'success');
     }
-
-    if (choice === 'replace' || result.addedCount || result.repairedCount) afterChange();
+    if (mode === 'replace' || result.addedCount || result.repairedCount || result.updatedCount) afterChange();
   } catch (err) {
-    console.error('导入失败:', err);
-    showToast(`导入失败：${err.message}`, 'error', 4500);
+    showToast('导入失败：' + errorText(err), 'error', 6000);
   }
 }
 

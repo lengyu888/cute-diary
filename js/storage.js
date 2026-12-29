@@ -1,10 +1,11 @@
+import { fileJobs } from './jobs.js';
 import { blobToDataUrl, generateId } from './constants.js';
 export { parseBackupData } from './backup.js';
 
 import { createVault, openVault, encodeRecord, decodeRecord } from './vault.js';
 
 const DB_NAME = 'CuteDiaryDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_DIARIES = 'diaries';
 const STORE_MEDIA = 'media';
 const STORE_META = 'meta';
@@ -22,6 +23,7 @@ function openDB() {
 
     request.onupgradeneeded = (event) => {
       const db = event.target.result;
+      if (!db.objectStoreNames.contains('summaries')) db.createObjectStore('summaries', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts', { keyPath: 'id' });
       if (!db.objectStoreNames.contains(STORE_DIARIES)) {
         const diaryStore = db.createObjectStore(STORE_DIARIES, { keyPath: 'id' });
@@ -78,7 +80,7 @@ async function withTransaction(names, mode, action) {
   }
 }
 
-const stores = [STORE_DIARIES, STORE_MEDIA, STORE_META];
+const stores = [STORE_DIARIES, STORE_MEDIA, STORE_META, 'summaries'];
 let activeKey = null;
 let activeConfig = null;
 
@@ -98,13 +100,108 @@ export async function unlock(password) {
 }
 
 async function version(meta) {
-  const [rev, vault, draft] = await Promise.all(
-    ['libraryRevision', 'vault', 'draftRevision'].map(k => reqPromise(meta.get(k)))
+  const [rev, vault, draft, limit] = await Promise.all(
+    ['libraryRevision', 'vault', 'draftRevision', 'historyLimit'].map(k => reqPromise(meta.get(k)))
   );
   if (String(vault?.value?.salt) !== String(activeConfig?.salt)) {
     throw new Error('加密设置已变化，请刷新后重新打开');
   }
-  return { revision: rev?.value ?? 0, draftRevision: draft?.value ?? 0 };
+  return { revision: rev?.value ?? 0, draftRevision: draft?.value ?? 0, historyLimit: limit?.value ?? 5 };
+}
+
+async function mapRows(rows, fn) {
+  const result = [];
+  // 限制并发的 Blob 读取，避免一次性创建数千个解密任务。
+  for (let i = 0; i < rows.length; i += 32) {
+    result.push(...await Promise.all(rows.slice(i, i + 32).map(row => fn(row))));
+  }
+  return result;
+}
+
+function normalize(d) {
+  return { ...d, tags: Array.isArray(d.tags) ? d.tags : [], media: Array.isArray(d.media) ? d.media : [] };
+}
+
+export function summaryOf(row) {
+  const { content, history, ...fields } = row;
+  return { ...fields, preview: (content || '').slice(0, 140) };
+}
+
+function encodeSummaries(rows, key = activeKey) {
+  return mapRows(rows, row => encodeRecord(key, 'summaries', summaryOf(row)));
+}
+
+async function readOne(id) {
+  const [raw, versions] = await withTransaction(stores, 'readonly', tx => Promise.all([
+    reqPromise(tx.objectStore('diaries').get(id)), version(tx.objectStore('meta'))
+  ]));
+  const diary = raw ? normalize(await decodeRecord(activeKey, 'diaries', raw)) : null;
+  return { diary, ...versions };
+}
+
+export async function getDiary(id) {
+  return (await readOne(id)).diary;
+}
+
+export async function getTimeline(retry = true) {
+  const [rows, total, current] = await withTransaction(stores, 'readonly', tx => Promise.all([
+    reqPromise(tx.objectStore('summaries').getAll()),
+    reqPromise(tx.objectStore('diaries').count()), version(tx.objectStore('meta'))
+  ]));
+  if (rows.length === total) {
+    return splitLibrary(await mapRows(rows, row => decodeRecord(activeKey, 'summaries', row)), current.revision);
+  }
+  // 旧库首次解锁后才建立摘要。空间不足时仍可阅读和导出原始库。
+  const source = await snapshot();
+  try {
+    const index = await encodeSummaries(source.rows);
+    await withTransaction(stores, 'readwrite', async tx => {
+      await verifyVersion(tx.objectStore('meta'), source);
+      const summaries = tx.objectStore('summaries');
+      summaries.clear();
+      for (const row of index) summaries.put(row);
+    });
+  } catch (err) {
+    if (retry && err.code === 'REVISION_CHANGED') return getTimeline(false);
+    if (err.name !== 'QuotaExceededError') throw err;
+  }
+  return splitLibrary(source.rows.map(summaryOf), source.revision);
+}
+
+export async function searchRows(revision) {
+  const [rows, current] = await withTransaction(stores, 'readonly', tx => Promise.all([
+    reqPromise(tx.objectStore('diaries').getAll()), version(tx.objectStore('meta'))
+  ]));
+  if (current.revision !== revision) throw new Error('搜索期间内容已更改，请重试');
+  return { rows, key: activeKey };
+}
+
+export function withHistory(current, next, limit, manual) {
+  const { history: ignored, ...entry } = next;
+  const versions = (current?.history || []).slice(0, limit);
+  if (limit && manual && current && (current.title !== next.title || current.content !== next.content ||
+      JSON.stringify(current.tags) !== JSON.stringify(next.tags))) {
+    versions.unshift({
+      time: current.updatedAt ?? current.createdAt ?? current.date,
+      title: current.title || '', content: current.content || '', tags: [...current.tags]
+    });
+  }
+  return versions.length ? { ...entry, history: versions.slice(0, limit) } : entry;
+}
+
+export async function setHistoryLimit(limit) {
+  if (![0, 3, 5, 10, 20].includes(limit)) throw new Error('历史数量无效');
+  const source = await snapshot();
+  const trimmed = source.rows.filter(d => d.history?.length > limit)
+    .map(d => withHistory(d, d, limit, false));
+  const encoded = await convertRows('diaries', trimmed, activeKey);
+  return withTransaction(stores, 'readwrite', async tx => {
+    const meta = tx.objectStore('meta');
+    await verifyVersion(meta, source);
+    for (const row of encoded) tx.objectStore('diaries').put(row);
+    meta.put({ key: 'historyLimit', value: limit });
+    return commitRevision(meta, source.revision);
+  });
 }
 
 function splitLibrary(rows, revision) {
@@ -123,11 +220,7 @@ async function snapshot({ files = false, drafts = false } = {}) {
     drafts ? reqPromise(tx.objectStore('drafts').getAll()) : [],
     version(tx.objectStore('meta'))
   ]));
-  const result = [];
-  for (const row of rows) {
-    const d = await decodeRecord(activeKey, 'diaries', row);
-    result.push({ ...d, tags: Array.isArray(d.tags) ? d.tags : [], media: Array.isArray(d.media) ? d.media : [] });
-  }
+  const result = await mapRows(rows, async row => normalize(await decodeRecord(activeKey, 'diaries', row)));
   return { rows: result, media, saved, ...versions };
 }
 
@@ -136,8 +229,8 @@ export function libraryRevision() {
 }
 
 export async function getLibrary() {
-  const { rows, revision } = await snapshot();
-  return splitLibrary(rows, revision);
+  const { rows, revision, draftRevision } = await snapshot();
+  return { ...splitLibrary(rows, revision), draftRevision };
 }
 
 export async function getAllDiaries() {
@@ -147,7 +240,9 @@ export async function getAllDiaries() {
 async function verifyVersion(meta, expected, checkDraft = false) {
   const current = await version(meta);
   if (current.revision !== expected.revision || (checkDraft && current.draftRevision !== expected.draftRevision)) {
-    throw new Error('操作期间本机数据已变化，请重新检查后再试');
+    const err = new Error('操作期间本机数据已变化，请重新检查后再试');
+    err.code = 'REVISION_CHANGED';
+    throw err;
   }
 }
 
@@ -157,6 +252,7 @@ function commitRevision(meta, revision) {
 }
 
 async function convertRows(name, rows, key, readKey = null) {
+  if (name === 'diaries') return mapRows([...rows], row => encodeRecord(key, name, row));
   const result = [];
   for (const row of rows) {
     if (!row) continue;
@@ -173,12 +269,14 @@ export async function changePassword(current, next) {
   const { config, key } = next == null ? { config: null, key: null } : await createVault(next);
   const source = await snapshot({ files: true, drafts: true });
   const entries = await convertRows('diaries', source.rows, key);
+  const summaries = await encodeSummaries(source.rows, key);
   const media = await convertRows('media', source.media, key, activeKey);
   const drafts = await convertRows('drafts', source.saved, key, activeKey);
   await withTransaction([...stores, 'drafts'], 'readwrite', async tx => {
     const meta = tx.objectStore('meta');
     await verifyVersion(meta, source, true);
-    for (const [name, rows] of [['diaries', entries], ['media', media], ['drafts', drafts]]) {
+    tx.objectStore('summaries').clear();
+    for (const [name, rows] of [['summaries', summaries], ['diaries', entries], ['media', media], ['drafts', drafts]]) {
       const store = tx.objectStore(name);
       for (const row of rows) store.put(row);
     }
@@ -239,40 +337,48 @@ export async function writeDraft(id, draft, previous) {
   return row?.stamp ?? null;
 }
 
-// expected 是打开编辑器/确认框时的记录。回收站也持有附件，永久删除才释放。
-export async function changeDiary({ expected, diary = null, records = [], draft = null }) {
-  const source = await snapshot();
+// 普通编辑只读取目标正文。仅移除附件时需要核对其他日记和回收站的共享引用。
+export async function changeDiary({ expected, diary = null, records = [], draft = null, manual = true }) {
   const id = diary?.id ?? expected.id;
-  const current = source.rows.find(d => d.id === id) ?? null;
+  const source = await readOne(id);
+  const current = source.diary;
   if (JSON.stringify(current) !== JSON.stringify(expected)) {
     throw new Error('这篇日记已在其他页面更改或删除，请保留修改内容后重新打开');
   }
-  const next = source.rows.filter(d => d.id !== id);
   const additions = [];
+  const unused = new Set(current?.media.map(m => m.id));
   if (diary) {
-    const existing = new Set(current?.media.map(m => m.id));
+    diary = withHistory(current, diary, source.historyLimit, manual);
+    const existing = new Set(unused);
     const incoming = new Map(records.map(rec => [rec.id, rec]));
     for (const ref of diary.media) {
+      unused.delete(ref.id);
       if (existing.has(ref.id)) continue;
       const rec = incoming.get(ref.id);
       if (!isUsableMedia(rec)) throw new Error('新附件不可用，请重新选择照片或视频');
       additions.push(await encodeRecord(activeKey, 'media', rec));
     }
-    next.push(diary);
   }
-  const unused = new Set(current?.media.map(m => m.id));
-  for (const d of next) for (const m of d.media) unused.delete(m.id);
+  if (unused.size) {
+    const all = await getTimeline();
+    for (const d of [...all.diaries, ...all.trash]) {
+      if (d.id !== id) d.media.forEach(m => unused.delete(m.id));
+    }
+  }
   const row = diary && await encodeRecord(activeKey, 'diaries', diary);
+  const summary = diary && await encodeRecord(activeKey, 'summaries', summaryOf(diary));
   return withTransaction([...stores, 'drafts'], 'readwrite', async tx => {
     const meta = tx.objectStore('meta');
     await verifyVersion(meta, source);
     if (draft) await updateDraft(tx, draft.id, null, draft.stamp);
     const media = tx.objectStore('media');
     additions.forEach(rec => media.add(rec));
-    if (row) tx.objectStore('diaries').put(row);
-    else tx.objectStore('diaries').delete(id);
+    for (const [store, value] of [['diaries', row], ['summaries', summary]]) {
+      if (value) tx.objectStore(store).put(value);
+      else tx.objectStore(store).delete(id);
+    }
     unused.forEach(key => media.delete(key));
-    return { ...splitLibrary(next, commitRevision(meta, source.revision)), removed: [...unused] };
+    return { id, diary, revision: commitRevision(meta, source.revision), removed: [...unused] };
   });
 }
 
@@ -287,7 +393,10 @@ export async function purgeExpired() {
   await withTransaction(stores, 'readwrite', async tx => {
     const meta = tx.objectStore('meta');
     await verifyVersion(meta, source);
-    expired.forEach(d => tx.objectStore('diaries').delete(d.id));
+    for (const d of expired) {
+      tx.objectStore('diaries').delete(d.id);
+      tx.objectStore('summaries').delete(d.id);
+    }
     unused.forEach(id => tx.objectStore('media').delete(id));
     commitRevision(meta, source.revision);
   });
@@ -312,7 +421,7 @@ export async function getMeta(key, fallback = null) {
   }
 }
 
-function setMetadata(values) {
+export function setMetadata(values) {
   return withTransaction(STORE_META, 'readwrite', tx => {
     const store = tx.objectStore(STORE_META);
     for (const [key, value] of Object.entries(values)) store.put({ key, value });
@@ -385,9 +494,32 @@ function isUsableMedia(rec) {
 }
 
 // 流式导出保留快照中的文件引用，按需读取并释放单个明文附件。
-export async function backupSnapshot(includeMedia = true) {
-  const source = await snapshot({ files: includeMedia });
-  const { diaries, revision } = splitLibrary(source.rows, source.revision);
+export async function backupSnapshot(includeMedia = true, scope = null) {
+  const source = await snapshot({ files: includeMedia, drafts: !!scope?.drafts });
+  const { revision } = source;
+  const diaries = source.rows.filter(d => !d.deletedAt || scope?.trash).map(d => {
+    const { history, copiedFrom, ...row } = d;
+    if (scope?.history && history) row.history = history;
+    return row;
+  });
+  const migration = scope && {
+    trashIncluded: !!scope.trash, historyIncluded: !!scope.history,
+    preferences: scope.preferences || null, drafts: null
+  };
+  if (scope?.drafts) {
+    migration.drafts = await convertRows('drafts', source.saved, null, activeKey);
+    const backed = new Set(diaries.flatMap(d => d.media.map(m => m.id)));
+    const byId = new Map(source.media.map(m => [m.id, m]));
+    for (const draft of migration.drafts) {
+      if (draft.original) delete draft.original.history;
+      for (const ref of draft.media) {
+        if (draft.records.some(r => r.id === ref.id) || backed.has(ref.id)) continue;
+        const rec = await decodeRecord(activeKey, 'media', byId.get(ref.id));
+        if (!isUsableMedia(rec)) throw new Error('草稿附件缺失，请检查后再迁移');
+        draft.records.push(rec);
+      }
+    }
+  }
   const ids = new Set(), missing = new Set();
   for (const d of diaries) {
     d.media.forEach(m => ids.add(m.id));
@@ -416,7 +548,7 @@ export async function backupSnapshot(includeMedia = true) {
       yield rec;
     }
   }
-  return { diaries, revision, records, attachments, missing: missing.size };
+  return { diaries, revision, records, attachments, missing: missing.size, migration };
 }
 
 export async function checkMediaIntegrity() {
@@ -476,7 +608,7 @@ export async function writeBackupToHandle(handle, payload) {
   }
   const writable = await handle.createWritable();
   try {
-    await writable.write(JSON.stringify(payload, null, 2));
+    await writable.write(await fileJobs.run('string', payload));
     await writable.close();
   } catch (err) {
     try { await writable.abort(); } catch { /* 写入流可能已经关闭 */ }
@@ -487,20 +619,19 @@ export async function writeBackupToHandle(handle, payload) {
   return now;
 }
 
-// 同 ID 的日记只补回明确缺失的附件，保留本机修改及主动移除附件的决定。
-function mergeBackup(changes, additions, matches, local, incoming, records) {
+// 同 ID 默认只修复缺失的附件。只有用户明确选择采用或保留两份才写入冲突正文。
+function mergeBackup(changes, additions, matches, local, incoming, records, choices, limit) {
   const byDiary = new Map(local.map(d => [d.id, d]));
   const files = new Map(records.map(m => [m.id, m]));
   const saved = new Set(matches);
   const imported = new Map();
   const restored = new Set();
-  let addedCount = 0;
+  const removed = new Set();
+  let addedCount = 0, updatedCount = 0;
 
   function addFile(ref) {
     if (!imported.has(ref.id)) {
-      // 新日记与本机文件 ID 碰撞时分配新 ID，不覆盖本机文件。
       const id = saved.has(ref.id) ? generateId('media') : ref.id;
-      // 有 ID 却没有可用 Blob 的旧记录也需要补齐。
       additions.push({ ...files.get(ref.id), id });
       imported.set(ref.id, id);
     }
@@ -509,11 +640,31 @@ function mergeBackup(changes, additions, matches, local, incoming, records) {
 
   for (const d of incoming) {
     const current = byDiary.get(d.id);
-    if (!current) {
-      const entry = { ...d, media: d.media.map(addFile) };
+    const choice = choices?.get(d.id) || 'keep';
+    if (choice === 'skip') continue;
+    if (!current || choice === 'both' || choice === 'use') {
+      const { history, ...plain } = d;
+      let entry = { ...plain, media: d.media.map(addFile) };
+      if (current && choice === 'both') {
+        entry.id = generateId('diary');
+        entry.copiedFrom = current.id;
+      }
+      if (current && choice === 'use') {
+        // 采用轻量或部分备份中的文字时，仍然保留本机能补齐的原附件。
+        if (entry.pendingMedia?.length) {
+          const pending = new Set(entry.pendingMedia);
+          for (const ref of current.media) {
+            if (pending.delete(ref.id)) entry.media.push(ref);
+          }
+          if (pending.size) entry.pendingMedia = [...pending];
+          else delete entry.pendingMedia;
+        }
+        current.media.forEach(m => removed.add(m.id));
+        entry = withHistory(current, entry, limit, true);
+        updatedCount++;
+      } else addedCount++;
       changes.set(entry.id, entry);
-      byDiary.set(d.id, entry);
-      addedCount++;
+      byDiary.set(entry.id, entry);
       continue;
     }
     const pending = new Set(current.pendingMedia || []);
@@ -524,7 +675,6 @@ function mergeBackup(changes, additions, matches, local, incoming, records) {
         current.media.push(added);
         restored.add(added.id);
       } else if (linked.has(ref.id) && !saved.has(ref.id)) {
-        // 旧版轻量导入会留下正常引用，却没有对应 Blob。
         restored.add(addFile(ref).id);
       }
     }
@@ -534,20 +684,51 @@ function mergeBackup(changes, additions, matches, local, incoming, records) {
       changes.set(current.id, current);
     }
   }
-  return { diaries: [...byDiary.values()], addedCount, repairedCount: restored.size };
+  for (const entry of byDiary.values()) entry.media.forEach(m => removed.delete(m.id));
+  return { diaries: [...byDiary.values()], addedCount, updatedCount, repairedCount: restored.size, removed };
 }
 
-export async function applyImportedData({ diaries, mediaRecords, mode = 'merge', expectedRevision }) {
+// 编辑旧日记的草稿可能仍引用原图。导入替换媒体前，把这些引用转成草稿自带的附件。
+// 使用新 ID，避免同名 ID 在导入后指向另一张照片。写入与正式库更改使用同一事务。
+async function retainDraftFiles(saved, removed) {
+  const changed = [];
+  for (const raw of saved) {
+    const preview = await decodeRecord(activeKey, 'drafts', raw, true);
+    if (!preview.media.some(ref => !removed || removed.has(ref.id))) continue;
+    const row = await decodeRecord(activeKey, 'drafts', raw);
+    let dirty = false;
+    for (const ref of row.media) {
+      if (removed && !removed.has(ref.id) || row.records.some(rec => rec.id === ref.id)) continue;
+      const record = await getMediaRecord(ref.id);
+      if (!isUsableMedia(record)) throw new Error('保留的草稿引用了缺失的附件，请先整理草稿');
+      ref.id = generateId('media');
+      ref.isNew = true;
+      row.records.push({ ...record, id: ref.id });
+      dirty = true;
+    }
+    if (dirty) changed.push({ ...row, stamp: generateId('stamp') });
+  }
+  return changed;
+}
+
+export async function applyImportedData({
+  diaries, mediaRecords, mode = 'merge', expectedRevision, expectedDraftRevision,
+  choices, migration, pauseSync = false, bindingToken, bindingEnabled
+}) {
   if (!['merge', 'replace'].includes(mode)) throw new Error('未知导入方式');
+  const restore = mode === 'replace' ? migration : null;
+  if (restore) diaries = [...diaries, ...restore.trash];
   const ids = new Set(mediaRecords.map(m => m.id));
   if (ids.size !== mediaRecords.length || mediaRecords.some(m => !isUsableMedia(m)) ||
       new Set(diaries.map(d => d.id)).size !== diaries.length ||
       diaries.some(d => d.media.some(m => !ids.has(m.id)))) {
     throw new Error('日记或媒体重复、缺失，已取消导入');
   }
-  const source = await snapshot({ files: mode === 'merge' && [...ids] });
-  if (mode === 'replace' && expectedRevision !== undefined && expectedRevision !== source.revision) {
-    throw new Error('确认期间本机日记已变化，请重新检查后再覆盖');
+  const keepDrafts = !restore?.drafts && (mode === 'replace' || [...(choices?.values() || [])].includes('use'));
+  const source = await snapshot({ files: mode === 'merge' && [...ids], drafts: keepDrafts });
+  if (expectedRevision !== undefined && expectedRevision !== source.revision ||
+      mode === 'replace' && expectedDraftRevision !== undefined && expectedDraftRevision !== source.draftRevision) {
+    throw new Error('确认期间本机日记或草稿已变化，请重新检查后再导入');
   }
   const changes = new Map();
   const files = [];
@@ -560,35 +741,59 @@ export async function applyImportedData({ diaries, mediaRecords, mode = 'merge',
         const rec = await decodeRecord(activeKey, 'media', row);
         if (isUsableMedia(rec)) matches.push(rec.id);
       } catch (err) {
-        // 已通过本机密码校验。认证失败的附件允许用匹配的完整备份修复。
         if (err.code !== 'INVALID_ENCRYPTED_DATA') throw err;
       }
     }
-    result = mergeBackup(changes, files, matches, source.rows, diaries, mediaRecords);
-    if (!result.addedCount && !result.repairedCount) {
+    result = mergeBackup(changes, files, matches, source.rows, diaries, mediaRecords, choices, source.historyLimit);
+    if (!result.addedCount && !result.repairedCount && !result.updatedCount) {
       return { ...result, ...splitLibrary(result.diaries, source.revision) };
     }
   } else {
     diaries.forEach(d => changes.set(d.id, d));
     mediaRecords.forEach(m => files.push(m));
-    result = { diaries, addedCount: diaries.length, repairedCount: 0 };
+    result = { diaries, addedCount: diaries.length, updatedCount: 0, repairedCount: 0 };
   }
+  const summaries = await encodeSummaries([...changes.values()]);
   const rows = await convertRows('diaries', changes.values(), activeKey);
   const encoded = await convertRows('media', files, activeKey);
-  return withTransaction(stores, 'readwrite', async tx => {
+  const draftRows = restore?.drafts || await retainDraftFiles(source.saved, result.removed);
+  const drafts = await convertRows('drafts', draftRows, activeKey);
+  return withTransaction([...stores, 'drafts'], 'readwrite', async tx => {
     const meta = tx.objectStore('meta');
     const entries = tx.objectStore('diaries');
     const media = tx.objectStore('media');
-    await verifyVersion(meta, source);
+    await verifyVersion(meta, source, keepDrafts || !!restore?.drafts);
+    if (bindingToken !== undefined) {
+      const token = (await reqPromise(meta.get('backupToken')))?.value ?? null;
+      const enabled = !!(await reqPromise(meta.get('autoSyncEnabled')))?.value;
+      if (bindingToken !== token || (bindingEnabled !== undefined && bindingEnabled !== enabled)) {
+        throw new Error('同步绑定已更改，请重新确认导入');
+      }
+    }
+    if (pauseSync) meta.put({ key: 'autoSyncEnabled', value: false });
     if (mode === 'replace') {
       entries.clear();
+      tx.objectStore('summaries').clear();
       media.clear();
       rows.forEach(row => entries.add(row));
       encoded.forEach(m => media.add(m));
+      if (restore?.preferences) {
+        for (const key of ['autoCompressVideo','reminderDays','sortOrder','historyLimit','idleMinutes']) {
+          meta.put({ key, value: restore.preferences[key] });
+        }
+      }
     } else {
       rows.forEach(row => entries.put(row));
       encoded.forEach(m => media.put(m));
+      result.removed.forEach(id => media.delete(id));
     }
+    if (restore?.drafts || drafts.length) {
+      const store = tx.objectStore('drafts');
+      if (restore?.drafts) store.clear();
+      drafts.forEach(d => store.put(d));
+      meta.put({ key: 'draftRevision', value: source.draftRevision + 1 });
+    }
+    summaries.forEach(row => tx.objectStore('summaries').put(row));
     if (await reqPromise(entries.count()) !== result.diaries.length ||
         (mode === 'replace' && await reqPromise(media.count()) !== mediaRecords.length)) {
       throw new Error('导入数量核对失败');

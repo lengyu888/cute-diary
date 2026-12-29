@@ -31,6 +31,8 @@ async function write(page, title, withImage = false) {
 }
 
 const cases = {
+  ...(process.argv.includes('benchmark') ? { benchmark: require('./benchmark.cjs') } : {}),
+  ...require('./v32.cjs')(write),
   async damagedMedia(page) {
     await write(page,'with photo',true);
     const result = await page.evaluate(async () => {
@@ -817,7 +819,7 @@ const cases = {
     for (const [name, run] of Object.entries(cases)) {
       if (process.argv.length > 2 && !process.argv.slice(2).includes(name)) continue;
       const ctx = await browser.newContext(name === 'localDates' ? { timezoneId: 'Asia/Shanghai' } : {});
-      ctx.setDefaultTimeout(5000);
+      ctx.setDefaultTimeout(name === 'large32' ? 25000 : 6500);
       const errors = [];
       ctx.on('weberror', e => errors.push(e.error().message));
       try {

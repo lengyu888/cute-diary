@@ -7,7 +7,7 @@ const themes = {
   night: ['月下夜读', '深靛蓝 · 微光纸', '#181d2a']
 };
 
-function selectTheme(theme) {
+export function selectTheme(theme) {
   const root = document.documentElement;
   root.dataset.theme = theme;
   document.querySelector('meta[name=theme-color]').content = themes[theme][2];

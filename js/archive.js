@@ -1,4 +1,6 @@
+import { migrationEntries, parseMigration } from './migration.js';
 import { backupSnapshot, backupKey } from './storage.js';
+import { fileJobs } from './jobs.js';
 import { parseBackupData } from './backup.js';
 import { readZip, writeZip } from './zip.js';
 import { randomBytes, deriveKey, seal, unseal } from './vault.js';
@@ -31,9 +33,10 @@ async function* entries(snapshot, partial, progress) {
     ...d, media: d.media.filter(m => saved.has(m.id)),
     pendingMedia: [...new Set([...(d.pendingMedia || []), ...d.media.filter(m => !saved.has(m.id)).map(m => m.id)])]
   }));
-  yield ['diaries.json', json(diaries)];
+  if (snapshot.migration) yield* migrationEntries(snapshot.migration);
+  yield ['diaries.json', await fileJobs.run('json', diaries)];
   yield ['manifest.json', json({
-    format: 'cute-diary-zip', version: 3, exportedAt: new Date().toISOString(),
+    format: snapshot.migration ? 'cute-diary-migration' : 'cute-diary-zip', version: 3, exportedAt: new Date().toISOString(),
     revision: snapshot.revision, incomplete: partial, count: diaries.length, media
   })];
 }
@@ -67,9 +70,12 @@ async function encryptedWriter({ key, salt }, write) {
   };
 }
 
-export async function exportArchive({ write, password, allowPartial = false, progress } = {}) {
+export async function exportArchive({ write, password, allowPartial = false, progress, scope = null } = {}) {
   const credentials = backupKey();
-  const snapshot = await backupSnapshot();
+  if (scope && (allowPartial || (!credentials && !(password?.trim().length >= 8)))) {
+    throw new Error('整库迁移需要加密且必须包含完整附件');
+  }
+  const snapshot = await backupSnapshot(true, scope);
   if (snapshot.missing && !allowPartial) throw new Error('有附件缺失，请先检查完整性并补回附件');
   const partial = allowPartial;
   const parts = [];
@@ -109,12 +115,13 @@ export async function readBackup(file, requestPassword) {
     if (!password) return null;
     file = await decryptArchive(file, password);
   } else if (!signature.startsWith('PK')) {
-    return parseBackupData(await file.text());
+    return fileJobs.run('parse', file);
   }
   const files = await readZip(file);
   const manifest = JSON.parse(await files.get('manifest.json')?.text());
   const diaries = JSON.parse(await files.get('diaries.json')?.text());
-  if (manifest.format !== 'cute-diary-zip' || manifest.version !== 3 || diaries.length !== manifest.count ||
+  const migration = manifest.format === 'cute-diary-migration' && encrypted && !manifest.incomplete;
+  if ((!migration && manifest.format !== 'cute-diary-zip') || manifest.version !== 3 || diaries.length !== manifest.count ||
       !Array.isArray(manifest.media)) throw new Error('不支持的 ZIP 备份版本或日记数不符');
   const media = new Map();
   function attach(path, type, prefix) {
@@ -126,7 +133,8 @@ export async function readBackup(file, requestPassword) {
     attach(rec.path, rec.blobType || rec.mimeType || 'application/octet-stream', rec.type === 'video' ? 'videos' : 'images');
     if (rec.thumbPath) attach(rec.thumbPath, rec.thumbType || 'image/webp', 'thumbnails');
   }
-  if (media.size + 2 !== files.size) throw new Error('ZIP 附件数量不符');
   const parsed = parseBackupData({ diaries, media: manifest.media, incomplete: manifest.incomplete }, media);
+  if (migration) parsed.migration = await parseMigration(files, diaries, parsed);
+  if (media.size + 2 !== files.size) throw new Error('ZIP 附件数量不符');
   return { ...parsed, encrypted };
 }

@@ -2389,3 +2389,64 @@ textarea.form-input {
   .paper-sample > span { overflow: hidden; }
   .paper-sample small { display: none; }
 }
+
+/* V3.2 · 保留目录高度，翻阅或跳转时仅渲染附近的纸页。 */
+.timeline-chunk { display: flow-root; overflow-anchor: none; }
+#searchInput[aria-busy=true] { border-color: var(--strawberry); }
+.view-media-item img:not([src]) { min-height: 100px; }
+#backupStatus { white-space: pre-line; color: var(--strawberry-deep); }
+#backupModal .dialog-card { max-width: 580px; }
+#backupModal .dialog-header, #confirmModal.expanded .dialog-header {
+  position: sticky; top: 0; background: var(--paper); z-index: 1;
+}
+.move-options, .compare-cols { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.move-options { margin-block: 8px 14px; font-size: .86rem; }
+.move-options label, .preview-row label, #confirmExtra label { cursor: pointer; }
+.move-options input, #confirmExtra input { accent-color: var(--strawberry-deep); }
+#confirmModal.expanded .dialog-card { max-width: 760px; }
+#confirmModal.expanded .dialog-message { font-size: .9rem; margin-bottom: 8px; overflow-wrap: anywhere; }
+#confirmExtra:not(:empty) { margin: 12px auto 18px; font-size: .88rem; }
+#confirmExtra .review-line { flex-wrap: wrap; }
+#confirmExtra select {
+  color: var(--ink); background: var(--paper); padding: 6px 7px;
+  border: 1px solid var(--border-ink); border-radius: 8px; font: inherit; max-width: 100%;
+}
+#confirmExtra .backup-note { margin-top: 10px; font-size: .79rem; color: var(--ink-soft); }
+.import-numbers { display: flex; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap;
+  padding: 10px 12px; margin: 12px 0; background: var(--blush-soft); border-radius: 10px;
+  font-size: .83rem; color: var(--ink-soft); }
+.import-numbers b { color: var(--strawberry-deep); font: bold 1.05rem var(--font-serif-num); }
+.preview-tools { display: flex; gap: 10px; }
+.preview-tools input { min-width: 0; flex: 1; padding: 6px 10px; font-size: .88rem; }
+#previewRows { max-height: min(40dvh, 420px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.preview-item { padding: 10px 4px; border-top: 1px dashed var(--border-dashed); }
+.preview-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.preview-row label { display: flex; flex: 1; align-items: center; gap: 10px; min-width: min(100%,150px); }
+.preview-row input, .move-options input, #selectImportRows { width: 16px; height: 16px; vertical-align: middle; }
+.preview-row input { flex-shrink: 0; }
+.preview-row span { min-width: 0; }
+.preview-row strong, .preview-row small, .compare-cols small, .compare-cols strong {
+  display: block; overflow-wrap: anywhere;
+}
+.preview-row small, .compare-cols small { color: var(--ink-soft); font-size: .78rem; }
+.preview-item summary { cursor: pointer; font-size: .8rem; color: var(--strawberry-deep); padding: 5px 0 0 26px; }
+.preview-item details[open] summary { padding-bottom: 8px; }
+.compare-cols section, .preview-content { background: var(--paper-warm); padding: 12px; border-radius: 10px; min-width: 0; }
+.compare-cols section { border: 1px solid var(--border-ink); }
+.compare-cols strong { margin-top: 8px; }
+.compare-cols mark { background: var(--butter); color: var(--butter-ink); }
+.compare-cols p, .preview-content {
+  margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 26dvh; overflow-y: auto; scrollbar-width: thin;
+}
+#confirmModal.expanded .dialog-actions { border-top: 1px dashed var(--border-dashed); padding-top: 14px; }
+@media (max-width:560px) {
+  #confirmModal, #backupModal { padding-inline: 10px; }
+  .compare-cols { grid-template-columns: minmax(0,1fr); }
+  #confirmExtra .review-line { font-size: .78rem; }
+  #confirmModal .dialog-actions .btn { padding-inline: 10px; }
+  #previewRows { max-height: 38dvh; }
+  .preview-row .resolution { font-size: .8rem; }
+  .move-options { grid-template-columns: minmax(0,1fr); }
+  .detail-panel .panel-actions { gap: 5px; }
+  .detail-panel .panel-actions .btn { font-size: .76rem; padding-inline: 8px; }
+}

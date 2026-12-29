@@ -1,5 +1,11 @@
 import { generateId } from './constants.js';
-import { draftCount, getMediaRecord, writeDraft } from './storage.js';
+import { draftCount, getDiary, getMediaRecord, writeDraft } from './storage.js';
+
+function originalFields(diary) {
+  if (!diary) return null;
+  const { history, ...fields } = diary;
+  return fields;
+}
 
 export async function updateDraftNotice() {
   const notice = document.getElementById('draftNotice');
@@ -36,7 +42,7 @@ export function createDraftSession(state, toast) {
     const session = current;
     const version = sequence;
     const draft = {
-      time: Date.now(), original: state.editorOriginal,
+      time: Date.now(), original: originalFields(state.editorOriginal),
       fields: structuredClone(state.editorDraft), media: structuredClone(state.editorMedia),
       tagInput: document.getElementById('tagInputInline')?.value || '',
       records: [...state.editorPendingRecords.values()]
@@ -56,7 +62,8 @@ export function createDraftSession(state, toast) {
       return true;
     }).catch(err => {
       status('草稿未保存，请及时保存日记');
-      toast('草稿保存失败：' + err.message, 'warning');
+      toast(err.name === 'QuotaExceededError' ? '本机空间不足，草稿未保存。请先备份并释放空间，勿清除站点数据。' :
+        '草稿保存失败：' + err.message, 'warning');
       return false;
     });
     return queue;
@@ -81,8 +88,8 @@ export function createDraftSession(state, toast) {
   }
 
   async function restore(row) {
-    const live = state.diaries.find(d => d.id === row.original?.id);
-    const conflict = row.original && JSON.stringify(row.original) !== JSON.stringify(live);
+    const live = row.original && await getDiary(row.original.id);
+    const conflict = row.original && JSON.stringify(originalFields(row.original)) !== JSON.stringify(originalFields(live));
     const pending = new Map(row.records.map(rec => [rec.id, rec]));
     const media = [];
     for (const ref of row.media) {
@@ -99,7 +106,7 @@ export function createDraftSession(state, toast) {
     }
     if (conflict) toast('原日记已变化，草稿将另存为新日记', 'warning');
     current = { id: row.id, stamp: row.stamp };
-    state.editorOriginal = conflict ? null : row.original;
+    state.editorOriginal = conflict ? null : live ?? null;
     state.activeDiaryId = state.editorOriginal?.id ?? null;
     state.editorDraft = row.fields;
     state.editorMedia = media;

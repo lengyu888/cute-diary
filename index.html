@@ -152,7 +152,7 @@
         </div>
         <div class="help-section">
           <h3>手账、草稿与隐私</h3>
-          <p>点调色板切换纸页、查看年度心情或找回草稿。完成处理的附件随草稿一起保存。删除的日记可在 30 天内恢复。草稿和回收站只保存在本机，不随备份导出。</p>
+          <p>点调色板切换纸页、查看年度心情或找回草稿。完成处理的附件随草稿一起保存。删除的日记可在 30 天内恢复。普通备份不含草稿、回收站和历史版本。需要时可在整库迁移中勾选。</p>
           <p>开启本机加密后，打开日记本需要密码。旧备份仍为明文，忘记密码将无法找回加密内容。请妥善保留密码与独立备份。</p>
         </div>
         <div class="help-section">
@@ -167,8 +167,10 @@
           <ul class="help-list">
             <li>支持 JSON、ZIP 和加密备份（.cdiary）。加密备份请使用导出时的密码。</li>
             <li>旧版 <code>dairy.html</code> 导出的 <code>diary_data.json</code> 可直接导入，照片和视频会自动迁移到本地数据库。</li>
-            <li>合并导入会保留本机正文，补回缺失的附件。轻量备份不包含照片和视频，请妥善保存对应的完整备份。</li>
-            <li>覆盖导入前可先下载安全备份。若有待恢复的附件，请先合并原完整备份。</li>
+            <li>下载后请确认文件已保存，也可以重新选择文件校验。轻量备份不含照片和视频，请妥善保存完整备份。</li>
+            <li>可先预览、对比和勾选日记。合并默认保留本机正文，也可以采用导入版或两份都留。</li>
+            <li>误改文字时可在详情页查看历史版本，默认保留最近 5 次修改。恢复时保留当前附件。</li>
+            <li>覆盖前请核对回收站与历史版本，下载安全副本并确认已保存。绑定了同步文件时，建议保持暂停同步。</li>
             <li>支持文件绑定的浏览器可自动写入本地 JSON 文件。请等到页脚显示“已同步”再关闭，写入失败可在备份面板重试。</li>
           </ul>
         </div>
@@ -189,7 +191,7 @@
   <div class="modal dialog-modal" id="settingsModal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
     <div class="dialog-card">
       <div class="dialog-header">
-        <h2 id="settingsTitle">我的手账 <small>V3.0</small></h2>
+        <h2 id="settingsTitle">我的手账 <small>V3.2</small></h2>
         <button class="icon-close-btn" data-close-modal="settingsModal" type="button" aria-label="关闭">×</button>
       </div>
       <nav id="settingsNav" aria-label="手账设置">
@@ -235,12 +237,14 @@
       </div>
       <div class="dialog-body">
         <p id="confirmModalMessage" class="dialog-message"></p>
+        <div id="confirmExtra"></div>
         <div class="dialog-actions" id="confirmModalActions"></div>
       </div>
     </div>
   </div>
 
   <!-- 隐藏的导入文件 input -->
+  <input type="file" id="verifyInput" accept=".json,.zip,.cdiary,application/json,application/zip,application/octet-stream" hidden>
   <input type="file" id="importInput" accept=".json,.zip,.cdiary,application/json,application/zip,application/octet-stream" hidden>
 
   <!-- Toast 提示容器 -->
