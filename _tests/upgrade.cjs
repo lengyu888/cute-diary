@@ -9,7 +9,7 @@ const assets = ['index.html', 'sw.js', 'styles.css', 'manifest.json', 'icons/ico
   ...fs.readdirSync(path.join(__dirname, '../js')).filter(f => f.endsWith('.js')).map(f => 'js/' + f)];
 const types = { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const { execFileSync } = require('node:child_process');
-const version = '9b5c96cf09c7e06e83a970aaf3d3ebbabf2e7b76';
+const version = process.argv.includes('v32') ? '05bc549abe8878ec03591e27ac91e1c122fded13' : '9b5c96cf09c7e06e83a970aaf3d3ebbabf2e7b76';
 const original = new Map();
 for (const file of execFileSync('git', ['ls-tree', '-r', '--name-only', version], { encoding: 'utf8' }).split('\n')) {
   if (assets.includes(file)) original.set(file, execFileSync('git', ['show', version + ':' + file]));
@@ -87,7 +87,7 @@ async function write(page, title, withImage = false) {
         checks.push((await verifyBackup(parsed)).identical);
       }
       return [conn.version, row.body instanceof Blob && !row.preview, d.title, d.media.length,
-        (await db.loadDraft('pending')).fields.title, ...checks, (await caches.keys()).some(k => k.endsWith(':v3.2.0'))];
+        (await db.loadDraft('pending')).fields.title, ...checks, (await caches.keys()).some(k => k.endsWith(':v4.0.0'))];
     }, backups);
     assert.deepEqual(results, [3, true, '原版手账', 1, '待续写', true, true, true, true]);
     await page.context().setOffline(true);
@@ -99,7 +99,7 @@ async function write(page, title, withImage = false) {
       return (await exportArchive()).blob.size > 0 && (await db.buildBackupPayload()).media.length === 1;
     }), true);
     assert.deepEqual(errors, []);
-    console.log('PASS V3.0 -> V3.2, encrypted DB, draft, image, JSON/ZIP/CDIARY and offline reload');
+    console.log('PASS',version.slice(0,7),'-> V4.0, encrypted DB, draft, image, JSON/ZIP/CDIARY and offline reload');
   } finally {
     await browser.close();
   }

@@ -1,6 +1,7 @@
 import { escapeHtml as esc, formatDate, formatTime } from './constants.js';
+import { diaryTime } from './catalog.js';
 import { compareLibrary } from './compare.js';
-import { getLibrary, getMediaRecord, getDrafts, getSavedBackupHandle, applyImportedData } from './storage.js';
+import { getLibrary, getMediaRecord, getDrafts, getSavedBackupHandle, getMeta, applyImportedData } from './storage.js';
 
 const when = date => formatDate(date) + ' ' + formatTime(date);
 const labels = { added: '新增', same: '相同', conflict: '有差异', copied: '已留副本' };
@@ -18,7 +19,7 @@ function columns(current, incoming, heading, history = false) {
     <strong>${compareText(d.title || '无标题日记',other.title || '无标题日记')}</strong>
     <p>${compareText(d.content || '',other.content || '')}</p>
     <small>${esc(d.tags.map(t => '#' + t).join(' '))}</small>
-    ${history ? '' : `<small>${when(d.date)}　${esc(d.mood)} ${esc(d.weather)} ${d.favorite ? '★' : ''} ${d.pinned ? '置顶' : ''}</small>
+    ${history ? '' : `<small>${when(diaryTime(d))}　${esc(d.mood)} ${esc(d.weather)} ${d.favorite ? '★' : ''} ${d.pinned ? '置顶' : ''}</small>
       <small>${d.media.length} 个附件 · ${d.pendingMedia?.length || 0} 个待恢复</small>`}
   </section>`;
   return `<div class="compare-cols">${block(current,incoming,'本机')}${block(incoming,current,heading)}</div>`;
@@ -85,7 +86,8 @@ function previewPanel(root, rows, plan, selection, choices, actions, pack) {
     select.checked = !!n && n === filtered.length;
     select.indeterminate = !!n && n !== filtered.length;
     actions.querySelector('.btn-primary').disabled = !selection.size;
-    actions.querySelector('.btn-danger').disabled = selection.size !== rows.length;
+    const replace = actions.querySelector('.btn-danger');
+    if (replace) replace.disabled = selection.size !== rows.length;
   }
   function draw() {
     const visible = filtered.slice(page*size,(page+1)*size);
@@ -93,7 +95,7 @@ function previewPanel(root, rows, plan, selection, choices, actions, pack) {
       `<article class="preview-item"><div class="preview-row">
         <label><input class="import-row" type="checkbox" ${selection.has(entry.id) ? 'checked' : ''}>
           <span><strong>${esc(entry.title || '无标题日记')}</strong>
-          <small>${formatDate(entry.date)} · ${labels[kind]}${repair.length ? ' · 可补 ' + repair.length + ' 个附件' : ''}</small></span>
+          <small>${formatDate(diaryTime(entry))} · ${labels[kind]}${repair.length ? ' · 可补 ' + repair.length + ' 个附件' : ''}</small></span>
         </label>
         ${kind === 'conflict' ? `<select class="resolution" aria-label="差异处理">
           <option value="keep">保留本机</option><option value="use">采用导入版</option>
@@ -160,18 +162,21 @@ export async function reviewImport(data, name, ui) {
   const selected = new Set(data.diaries.map(d => d.id));
   const choices = new Map();
   const pack = data.migration;
-  const binding = await getSavedBackupHandle();
+  const binding = ui.secure ? await getMeta('encryptedFile') || {enabled:false} : await getSavedBackupHandle();
   const warnings = [`${name} · ${data.diaries.length} 篇日记，${data.mediaRecords.length} 个附件。`];
+  if (data.volume) warnings.push('分卷不全，缺少第 ' + data.missingParts.join('、') + ' 卷。只能合并已选内容，不能整库恢复。');
+  if (data.singleBook) warnings.push('单本备份只合并所选日记，不覆盖其他手账。');
+  if (data.completeSet) warnings.push('分卷已齐，共 ' + data.completeSet + ' 卷。');
   if (data.light || data.incomplete) warnings.push('这份备份缺少附件，覆盖可能丢失本机照片和视频。');
   if (data.encrypted && !ui.secure) warnings.push('本机未开启加密，导入后将以明文保存。');
-  if (binding.enabled) warnings.push('已开启文件同步，导入内容也可能写入绑定的明文文件。');
+  if (binding.enabled) warnings.push(ui.secure ? '导入内容也可能写入已绑定的加密文件。' : '已开启文件同步，导入内容也可能写入绑定的明文文件。');
   const mode = await ui.show({
     title: '导入预览', message: warnings.join('\n'),
     mount: (root, actions) => previewPanel(root, plan.rows, plan, selected, choices, actions, pack),
     buttons: [
       { label: '取消', value: null },
       { label: '合并所选', value: 'merge', variant: 'btn-primary' },
-      { label: pack ? '整库恢复' : '覆盖全部数据', value: 'replace', variant: 'btn-danger' }
+      ...(!data.singleBook && !data.volume ? [{ label: pack ? '整库恢复' : '覆盖全部数据', value: 'replace', variant: 'btn-danger' }] : [])
     ]
   });
   if (!mode) return;

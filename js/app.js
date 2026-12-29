@@ -34,6 +34,14 @@ import {
   revokeMediaObjectUrl
 } from './media.js';
 
+import { readFiles, volumePanel } from './volumes.js';
+import { encryptedSync } from './secure-sync.js';
+import { saveWorkspace } from './storage.js';
+import { bookId, catalog, diaryTime } from './catalog.js';
+import { attachWriting, trackKeyboard } from './writing.js';
+import { accepts, filterNote, pickFilters, snippet, chooseDay } from './search.js';
+import { renderShelf, renderAlbum } from './shelf.js';
+import { renderPublication } from './publish.js';
 import { createEditorMedia } from './editor-media.js';
 import { mountTimeline } from './timeline.js';
 import { createJobs, fileJobs } from './jobs.js';
@@ -49,7 +57,7 @@ const state = {
   collection: '',
   currentView: 'list', // 'list' | 'editor' | 'view'
   activeDiaryId: null,
-  searchQuery: '',
+  searchQuery: '', filters: {}, book: 'main', workspace: { books: [], templates: [] },
   moodFilter: '',
   tagFilter: '',
   sortOrder: 'desc', // 'desc' | 'asc'
@@ -168,7 +176,7 @@ let refreshUrls = false;
 
 const searchJobs = createJobs();
 let indexedRevision = -1;
-let matched = new Set();
+let matched = new Map();
 let querySeq = 0;
 let fullDiary = null;
 
@@ -196,7 +204,7 @@ async function searchText() {
       }
       const ids = await searchJobs.run('search', { query: q, revision });
       if (seq !== querySeq) return;
-      matched = new Set(ids);
+      matched = new Map(ids);
     } else matched.clear();
     updateDiaryListDOM();
   } catch (err) {
@@ -216,7 +224,7 @@ async function acceptChange({ id, diary, revision }) {
   if (indexedRevision === state.libraryRevision && !document.querySelector('#searchInput[aria-busy]')) {
     const content = diary && !diary.deletedAt ? diary.content || '' : null;
     const query = state.searchQuery.trim().toLowerCase();
-    if (query && content?.toLowerCase().includes(query)) matched.add(id);
+    if (query && content?.toLowerCase().includes(query)) matched.set(id,content);
     else matched.delete(id);
     searchJobs.run('patch', { before: indexedRevision, revision, id, content })
       .catch(() => { if (indexedRevision === revision) clearIndex(); });
@@ -225,7 +233,7 @@ async function acceptChange({ id, diary, revision }) {
   acceptLibrary({ diaries, trash, revision });
 }
 
-function acceptLibrary({ diaries, revision, trash }, invalidate = false) {
+function acceptLibrary({ diaries, revision, trash, workspace }, invalidate = false) {
   if (revision < state.libraryRevision) return;
   if (state.libraryRevision !== revision && indexedRevision !== revision) {
     clearIndex();
@@ -233,6 +241,11 @@ function acceptLibrary({ diaries, revision, trash }, invalidate = false) {
   }
   state.diaries = diaries;
   state.trash = trash;
+  if (workspace) {
+    state.workspace = workspace;
+    if (!books().some(b => b.id === state.book)) state.book = 'main';
+    if (workspace.books.length) selectTheme(currentBook().theme);
+  }
   state.libraryRevision = revision;
   if (invalidate) refreshUrls = true;
   updateSyncIndicator();
@@ -247,7 +260,13 @@ async function refreshLibrary() {
   render();
 }
 
+const sealed = encryptedSync({
+  lock:withSyncLock, active:()=>!locking && !changingVault, notify:showToast,
+  record:recordBackup, broadcast:()=>updates?.postMessage('binding')
+});
+
 function afterChange() {
+  sealed.request();
   updates?.postMessage('library');
   maybeAutoSync();
 }
@@ -270,7 +289,7 @@ async function loadBinding(saved) {
 
 const drafts = createDraftSession(state, showToast);
 const { enqueueMediaFiles, cancelAllUploadTasks, renderUploadQueue, renderEditorMedia } =
-  createEditorMedia({ state, drafts, showToast, openLightbox, hydrateThumbnails });
+  createEditorMedia({ state, drafts, showToast, showDialog, openLightbox, hydrateThumbnails });
 let idleMinutes = 5;
 let locking = false;
 let changingVault = false;
@@ -281,6 +300,8 @@ let reminderDays = 7;
 async function lockBook() {
   if (locking || changingVault || !isEncrypted()) return;
   locking = true;
+  sealed.stop();
+  document.getElementById('closePrint')?.click();
   clearIndex();
   document.body.classList.add('locking');
   document.querySelectorAll('video').forEach(video => video.pause());
@@ -378,7 +399,8 @@ async function checkBackup(file) {
     const data = await readBackup(file, requestFilePassword);
     if (!data) { message.textContent = ''; return; }
     const check = await verifyBackup(data);
-    const description = data.light || data.incomplete ? '轻量或不完整文件，不能作为完整备份。' :
+    const description = data.volume ? '这是第 '+data.volume.index+' 卷，共 '+data.volume.total+' 卷。请在导入时多选所有卷。' :
+      data.singleBook ? '单本备份可以读取，不计作全库备份。' : data.light || data.incomplete ? '轻量或不完整文件，不能作为完整备份。' :
       check.identical ? '已校验，全部已保存日记和附件与本机一致。' : '文件可读取，与本机当前日记不完全一致。';
     if (check.identical) await recordBackup(check.revision, 'verified');
     message.textContent = description + ' 共 ' + data.diaries.length + ' 篇日记，' + data.mediaRecords.length + ' 个附件。';
@@ -404,6 +426,66 @@ async function exportMigration(all = false) {
   return handleArchive(true, false, false, scope);
 }
 
+const perBookFilters = new Map();
+const books = () => catalog(state.workspace.books,[...state.diaries,...state.trash],document.documentElement.dataset.theme);
+const currentBook = () => books().find(b=>b.id===state.book) || books()[0];
+const currentRows = () => state.diaries.filter(d => bookId(d) === state.book);
+
+async function updateWorkspace(change) {
+  const workspace = { ...state.workspace, ...change };
+  const revision = await saveWorkspace(workspace, state.libraryRevision);
+  acceptLibrary({ diaries:state.diaries, trash:state.trash, workspace, revision });
+  afterChange();
+}
+
+function switchBook(id) {
+  if (id === state.book) return;
+  const { filters, collection, moodFilter, tagFilter, searchQuery } = state;
+  perBookFilters.set(state.book,{ filters,collection,moodFilter,tagFilter,searchQuery });
+  Object.assign(state,perBookFilters.get(id) || { filters:{}, collection:'',moodFilter:'',tagFilter:'',searchQuery:'' });
+  clearIndex();
+  state.book = id;
+  state.activeDiaryId = null;
+  calendarMonth = listPosition = null;
+  stopTimeline();
+  selectTheme(currentBook().theme);
+  try { sessionStorage.setItem('cute-book',id); } catch { /* 仅本页切换 */ }
+  if (state.searchQuery) queueMicrotask(searchText);
+}
+
+function openBook(id) {
+  if (state.currentView === 'editor') return showToast('先保存或保留草稿，再切换手账','warning');
+  switchBook(id);
+  closeSettings();
+  state.currentView='list';
+  render();
+}
+
+async function changePaper(theme) {
+  try {
+    if (state.workspace.books.length) {
+      await updateWorkspace({ books: books().map(b => b.id===state.book ? {...b,theme} : b) });
+    }
+    selectTheme(theme);
+    if (state.book==='main') {
+      try { localStorage.setItem('cute-diary-theme',theme); } catch { /* 当前页生效 */ }
+    }
+  } catch (err) { showToast(errorText(err),'error'); }
+}
+
+async function exportOneBook(book) {
+  if (!currentRows().length) return showToast('本册还没有已保存的日记','info');
+  const revision = state.libraryRevision;
+  const secure = isEncrypted();
+  if (!await confirmAction({title:'仅导出这本',message:book.name+' · '+currentRows().length+' 篇已保存日记和对应附件。'+
+    (secure?'使用本机密码加密。':'将生成明文 ZIP，请妥善保存。')+'不含草稿、历史及其他手账。',confirmLabel:'导出本册'})) return;
+  try {
+    const result = await exportArchive({singleBook:book.id});
+    if (result.revision !== revision) throw new Error('导出期间日记有变更，请重新确认');
+    if (!locking) downloadBlob(result.blob,'cute_diary_book.'+(secure?'cdiary':'zip'));
+  } catch (err) { showToast(errorText(err),'error'); }
+}
+
 function closeSettings() {
   document.getElementById('settingsModal').classList.remove('active');
   document.getElementById('settingsBody').replaceChildren();
@@ -420,10 +502,21 @@ async function openSettings(tab = 'paper') {
     if (opening && button.dataset.tab === tab) button.focus();
   });
   body.replaceChildren();
-  if (tab === 'paper') renderThemes(body);
-  if (tab === 'review') renderReview(body, state.diaries, id => {
-    closeSettings();
-    openDiaryView(id, true);
+  const open = id => { closeSettings(); openDiaryView(id,true); };
+  body.scrollTop = 0;
+  if (tab === 'paper') renderThemes(body, changePaper);
+  if (tab === 'review') renderReview(body, currentRows(), open);
+  if (tab === 'album') renderAlbum(body, currentRows(), open);
+  if (tab === 'publish') renderPublication(body, currentBook(), currentRows(), {
+    confirm:confirmAction, download:downloadBlob, notify:showToast, active:rev=>!locking && rev===state.libraryRevision
+  });
+  if (tab === 'shelf') renderShelf(body, {
+    books:books(), active:state.book, rows:state.diaries, select:openBook, notify:showToast, exportBook:exportOneBook,
+    edit:async (books,id)=>{
+      if (state.currentView === 'editor') throw new Error('先保存或保留草稿，再更改书架');
+      await updateWorkspace({ books });
+      openBook(id);
+    }
   });
   if (tab === 'privacy') renderPrivacy(body);
   if (tab === 'recover') {
@@ -485,6 +578,7 @@ async function renderRecovery(body) {
       try {
         if (resume != null) {
           const row = await loadDraft(rows[resume].id);
+          switchBook(bookId(row.fields || row.original || {}));
           await drafts.restore(row);
           closeSettings();
           render();
@@ -552,6 +646,7 @@ async function changePrivacy(disable) {
     '至少 8 位，建议使用较长且独有的密码。忘记密码无法恢复。完成后将重新打开日记本。', { create: true });
   if (!disable && !next) return;
   changingVault = true;
+  sealed.stop();
   document.body.inert = true;
   showToast('正在转换本机数据，请勿关闭窗口…', 'info', 6000);
   try {
@@ -578,6 +673,7 @@ async function initApp() {
       lastActivity = Date.now();
       startIdleTimer();
     }
+    try { state.book = sessionStorage.getItem('cute-book') || 'main'; } catch { /* 默认手账 */ }
     await loadBackupStatus();
     reminderDays = await getMeta('reminderDays', 7);
     const count = await updateDraftNotice();
@@ -593,7 +689,7 @@ async function initApp() {
     state.sortOrder = sortOrder === 'asc' ? 'asc' : 'desc';
     try {
       const last = sessionStorage.getItem('cute-reading');
-      if (spread.matches && state.diaries.some(d => d.id === last)) {
+      if (spread.matches && currentRows().some(d => d.id === last)) {
         state.activeDiaryId = last;
         const saved = JSON.parse(sessionStorage.getItem('cute-reading-position'));
         if (saved?.id === last && Number.isFinite(saved.top)) readingPosition = saved;
@@ -601,6 +697,7 @@ async function initApp() {
     } catch { /* 存储不可用时从首篇打开 */ }
     await loadBinding(savedBackup);
     bindGlobalEvents();
+    sealed.request();
     render();
     const refresh = async (event) => {
       try {
@@ -654,7 +751,7 @@ async function registerServiceWorker() {
   try {
     const registration = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
     const button = document.getElementById('updateAppBtn');
-    const busy = () => state.currentView === 'editor' || state.saving || state.syncInProgress ||
+    const busy = () => state.currentView === 'editor' || state.saving || state.syncInProgress || sealed.busy() ||
       !!document.querySelector('.modal.active');
     let requested = false;
     const check = () => {
@@ -682,6 +779,7 @@ async function registerServiceWorker() {
 }
 
 function bindGlobalEvents() {
+  trackKeyboard();
   spread.addEventListener('change', () => {
     calendarMonth = null;
     render();
@@ -690,7 +788,7 @@ function bindGlobalEvents() {
   document.getElementById('nextEntry').addEventListener('click', () => turnPage(1));
   calendarToggle.addEventListener('click', () => {
     const selected = state.diaries.find(d => d.id === state.activeDiaryId);
-    calendarMonth = calendarMonth ? null : new Date(selected?.date ?? Date.now());
+    calendarMonth = calendarMonth ? null : new Date(selected ? diaryTime(selected) : Date.now());
     timelinePage.scrollTop = 0;
     render();
   });
@@ -735,9 +833,9 @@ function bindGlobalEvents() {
   };
   const importInput = document.getElementById('importInput');
   importInput.addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (file) handleImportFile(file);
+    if (files.length) handleImportFile(files);
   });
 
   // 灯箱事件
@@ -773,7 +871,12 @@ function bindGlobalEvents() {
 
   // 键盘快捷键
   document.addEventListener('keydown', (e) => {
-    if (document.querySelector('#passwordDialog').open) return;
+    if (document.querySelector('#passwordDialog').open || document.getElementById('printBook')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='s' && state.currentView==='editor') {
+      e.preventDefault();
+      if (!e.isComposing && !e.repeat && !document.querySelector('.modal.active')) saveCurrentDiary();
+      return;
+    }
     if (e.key === 'Tab') {
       const active = [...document.querySelectorAll('.dialog-modal.active')].at(-1);
       if (active) {
@@ -812,7 +915,7 @@ function bindGlobalEvents() {
   // 提醒尚未保存的编辑及未完成的写入。
   window.addEventListener('beforeunload', (e) => {
     if (locking) return;
-    if (changingVault || state.queueProcessing || state.compressingMediaId || drafts.needsSave() || state.saving || state.syncInProgress) {
+    if (changingVault || sealed.busy() || state.queueProcessing || state.compressingMediaId || drafts.needsSave() || state.saving || state.syncInProgress) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -983,7 +1086,7 @@ async function startNewDiary(date = new Date()) {
     mood: '',
     weather: '',
     tags: [],
-    date: date.toISOString()
+    date: date.toISOString(), localDate: toLocalDateTimeInput(date), bookId: state.book
   };
   state.editorMedia = [];
   state.editorPendingRecords.clear();
@@ -1025,7 +1128,7 @@ function openDiaryEditor(id, diary = fullDiary) {
     mood: diary.mood || '',
     weather: diary.weather || '',
     tags: [...(diary.tags || [])],
-    date: diary.date || new Date().toISOString()
+    date: diary.date || new Date().toISOString(), localDate: diary.localDate, bookId: bookId(diary)
   };
   state.editorMedia = (diary.media || []).map((m) => ({ ...m, isNew: false }));
   state.editorPendingRecords.clear();
@@ -1039,13 +1142,14 @@ function openDiaryEditor(id, diary = fullDiary) {
 
 // ==================== 筛选与统计 ====================
 function revealDiary(id) {
-  if ((state.searchQuery || state.moodFilter || state.tagFilter || state.collection) && !getFilteredDiaries().some(d => d.id === id)) {
+  if ((filterNote(state.filters) || state.searchQuery || state.moodFilter || state.tagFilter || state.collection) && !getFilteredDiaries().some(d => d.id === id)) {
     state.searchQuery = state.moodFilter = state.tagFilter = state.collection = '';
+    state.filters = {};
   }
 }
 
 function compareDiaryDates(a, b) {
-  const diff = new Date(b.date).getTime() - new Date(a.date).getTime();
+  const diff = diaryTime(b).localeCompare(diaryTime(a)) || new Date(b.date).getTime() - new Date(a.date).getTime();
   return state.sortOrder === 'desc' ? diff : -diff;
 }
 
@@ -1053,7 +1157,8 @@ function getFilteredDiaries() {
   const query = state.searchQuery.trim().toLowerCase();
   const normalizedQuery = normalizeDateQuery(query);
 
-  const list = state.diaries.filter((diary) => {
+  const list = currentRows().filter((diary) => {
+    if (!accepts(diary,state.filters)) return false;
     if (state.collection === 'favorite' && !diary.favorite) return false;
     if (state.collection === 'today' && !anniversary(diary)) return false;
     const matchMood = !state.moodFilter || diary.mood === state.moodFilter;
@@ -1063,7 +1168,7 @@ function getFilteredDiaries() {
 
     const title = (diary.title || '').toLowerCase();
     const content = diary.preview.toLowerCase();
-    const dateStr = formatDate(diary.date).toLowerCase();
+    const dateStr = formatDate(diaryTime(diary)).toLowerCase();
     const tagsMatch = (diary.tags || []).some((t) => t.toLowerCase().includes(query));
     return matched.has(diary.id) || title.includes(query) || content.includes(query) || dateStr.includes(normalizedQuery) || tagsMatch;
   });
@@ -1072,12 +1177,12 @@ function getFilteredDiaries() {
 }
 
 function computeStats() {
-  const totalDiaries = state.diaries.length;
+  const totalDiaries = currentRows().length;
   let totalImages = 0;
   let totalVideos = 0;
   const moodCounts = {};
 
-  state.diaries.forEach((d) => {
+  currentRows().forEach((d) => {
     (d.media || []).forEach((m) => {
       if (m.type === 'video') totalVideos += 1;
       else totalImages += 1;
@@ -1098,6 +1203,9 @@ function updateHeaderStats() {
   const el = document.getElementById('headerStatsInline');
   if (!el) return;
   const stats = computeStats();
+  const brand = document.querySelector('#brandHome h1');
+  brand.textContent = state.workspace.books.length ? currentBook().name : '小可爱日记本';
+  brand.title = brand.textContent;
   if (stats.totalDiaries === 0) {
     el.textContent = '记录每一天的细碎温柔';
     return;
@@ -1119,6 +1227,7 @@ let displayedDiary = null;
 let readingPosition = null;
 
 function render() {
+  if (state.currentView !== 'editor') document.body.classList.remove('writing-focus');
   rememberTimeline();
   if (refreshUrls && state.currentView !== 'editor') {
     revokeAllObjectUrls();
@@ -1138,14 +1247,14 @@ function render() {
   }
   timelinePage.hidden = !wide && state.currentView !== 'list';
   entryPage.hidden = !wide && state.currentView === 'list';
-  calendarToggle.hidden = timelinePage.hidden || (wide && !state.diaries.length);
+  calendarToggle.hidden = timelinePage.hidden || (wide && !currentRows().length);
   calendarToggle.setAttribute('aria-pressed', String(!!calendarMonth));
   calendarToggle.querySelector('span').textContent = calendarMonth ? '时间线' : '月历';
   if (entryPage.hidden) entryPage.replaceChildren();
   if (timelinePage.hidden) {
     stopTimeline();
     timelinePage.replaceChildren();
-  } else if (calendarMonth || (wide && !state.diaries.length)) {
+  } else if (calendarMonth || (wide && !currentRows().length)) {
     renderCalendar();
   } else {
     renderListView(timelinePage, filtered);
@@ -1163,7 +1272,7 @@ function showSelectedEntry(filtered = getFilteredDiaries()) {
   const nav = document.getElementById('pageNav');
   const label = document.getElementById('pageLabel');
   nav.hidden = !spread.matches || editing || !filtered.length;
-  label.textContent = editing ? '正在书写' : state.diaries.length ? '日记内页' : '第一页';
+  label.textContent = editing ? '正在书写' : currentRows().length ? '日记内页' : '第一页';
   if (entryPage.hidden || editing) displayedDiary = fullDiary = null;
   if (entryPage.hidden) return;
 
@@ -1214,14 +1323,14 @@ function turnPage(step) {
   const next = filtered[current + step];
   if (!next) return;
   if (calendarMonth) {
-    calendarMonth = new Date(next.date);
+    calendarMonth = new Date(diaryTime(next));
     renderCalendar();
   }
   openDiaryView(next.id);
 }
 
 function renderBlankPage() {
-  const empty = !state.diaries.length;
+  const empty = !currentRows().length;
   entryPage.innerHTML = `
     <div class="first-page">
       <div class="first-page-date">${formatDate(new Date())}</div>
@@ -1247,8 +1356,8 @@ function renderCalendar() {
   const offset = new Date(year, m, 1).getDay();
   const days = new Date(year, m + 1, 0).getDate();
   const daily = new Map();
-  for (const diary of state.diaries) {
-    const date = new Date(diary.date);
+  for (const diary of currentRows()) {
+    const date = new Date(diaryTime(diary));
     if (date.getFullYear() !== year || date.getMonth() !== m) continue;
     const day = date.getDate();
     if (!daily.has(day)) daily.set(day, []);
@@ -1302,12 +1411,14 @@ function renderCalendar() {
     if (!button) return;
     const day = Number(button.dataset.day);
     const rows = daily.get(day);
-    if (rows) {
-      openDiaryView(rows[0].id, true);
-    } else {
-      const now = new Date();
-      startNewDiary(new Date(year, m, day, now.getHours(), now.getMinutes()));
-    }
+    const now = new Date();
+    const write = () => startNewDiary(new Date(year,m,day,now.getHours(),now.getMinutes()));
+    if (!rows) return write();
+    if (rows.length === 1) return openDiaryView(rows[0].id,true);
+    chooseDay(showDialog,rows,year+' 年 '+(m+1)+' 月 '+day+' 日').then(({selected,create})=>{
+      if (selected) openDiaryView(selected,true);
+      if (create) write();
+    });
   });
 }
 
@@ -1356,6 +1467,7 @@ function renderListView(container, filtered) {
           <input type="text" id="searchInput" placeholder="搜索标题、正文、日期或标签…" value="${escapeHtml(state.searchQuery)}">
           <button type="button" class="search-clear" id="searchClearBtn" aria-label="清除搜索" ${state.searchQuery ? '' : 'hidden'}>×</button>
         </div>
+        <button type="button" class="btn btn-paper btn-sm" id="moreFilters">筛选</button>
         <button type="button" class="btn btn-paper btn-sm" id="sortToggleBtn" title="切换排序顺序">
           <span aria-hidden="true">${state.sortOrder === 'desc' ? '↓' : '↑'}</span>
           <span class="sort-label-text">${state.sortOrder === 'desc' ? '最新' : '最早'}</span>
@@ -1377,6 +1489,9 @@ function renderListView(container, filtered) {
     <section class="diary-list" id="diaryListContainer"></section>
   `;
 
+  document.getElementById('moreFilters').onclick = async () => {
+    if (await pickFilters(showDialog,state,currentRows())) { listPosition = null; stopTimeline(); render(); }
+  };
   const searchInput = document.getElementById('searchInput');
   const searchClearBtn = document.getElementById('searchClearBtn');
   searchInput.addEventListener('input', (e) => {
@@ -1423,7 +1538,8 @@ function renderListView(container, filtered) {
 function updateActiveFiltersBar() {
   const bar = document.getElementById('activeFiltersBar');
   if (!bar) return;
-  if (!state.tagFilter) {
+  const note = [filterNote(state.filters),state.tagFilter && '#'+state.tagFilter].filter(Boolean).join(' · ');
+  if (!note) {
     bar.innerHTML = '';
     return;
   }
@@ -1431,14 +1547,19 @@ function updateActiveFiltersBar() {
     <div class="active-filters-bar">
       <span>当前筛选：</span>
       <span class="active-filter-chip">
-        #${escapeHtml(state.tagFilter)}
-        <button type="button" id="clearTagFilterBtn" aria-label="清除标签筛选">×</button>
+        ${escapeHtml(note)}
+        <button type="button" id="clearTagFilterBtn" aria-label="清除组合筛选">×</button>
       </span>
     </div>
   `;
   document.getElementById('clearTagFilterBtn')?.addEventListener('click', () => {
+    const combined = !!filterNote(state.filters);
     state.tagFilter = '';
-    updateDiaryListDOM();
+    state.filters = {};
+    if (combined) {
+      state.moodFilter = state.collection = '';
+      render();
+    } else updateDiaryListDOM();
   });
 }
 
@@ -1456,7 +1577,7 @@ function updateDiaryListDOM(syncPreview = true, filtered = getFilteredDiaries())
 
   if (filtered.length === 0) {
     if (syncPreview) showSelectedEntry(filtered);
-    if (state.diaries.length === 0) {
+    if (currentRows().length === 0) {
       listEl.innerHTML = `
         <div class="empty-sheet">
           <svg class="empty-doodle" viewBox="0 0 120 120" fill="none" aria-hidden="true">
@@ -1495,6 +1616,7 @@ function updateDiaryListDOM(syncPreview = true, filtered = getFilteredDiaries())
         state.collection = '';
         state.moodFilter = '';
         state.tagFilter = '';
+        state.filters = {};
         render();
       });
     }
@@ -1527,7 +1649,7 @@ function fillTimelinePage(page, batch) {
   const groups = [];
   const groupMap = new Map();
   batch.forEach((diary) => {
-    const parts = getDateParts(diary.date);
+    const parts = getDateParts(diaryTime(diary));
     if (diary.pinned) {
       parts.yearMonthKey = 'pinned';
       parts.yearMonthLabel = '置顶日记';
@@ -1551,11 +1673,11 @@ function fillTimelinePage(page, batch) {
         ${group.items.map(({ diary, parts }) => {
           const mood = getMoodByEmoji(diary.mood);
           const weather = getWeatherByEmoji(diary.weather);
-          const preview = diary.preview;
+          const preview = state.searchQuery ? matched.get(diary.id) || diary.preview : diary.preview;
           const media = diary.media || [];
           const shownMedia = media.slice(0, 4);
           const extraCount = media.length - shownMedia.length;
-          const timeText = formatTime(diary.date);
+          const timeText = formatTime(diaryTime(diary));
 
           return `
             <div class="entry-row">
@@ -1581,7 +1703,7 @@ function fillTimelinePage(page, batch) {
                   </span>
                 </div>
                 <h3 class="diary-title">${diary.favorite ? '<span class="fav-star" aria-label="收藏">★ </span>' : ''}${escapeHtml(diary.title || '无标题日记')}</h3>
-                <p class="diary-preview">${escapeHtml(preview || '这一天还没有写下文字…')}</p>
+                <p class="diary-preview">${snippet(preview || '这一天还没有写下文字…',state.searchQuery)}</p>
                 ${shownMedia.length > 0 ? `
                   <div class="polaroid-strip">
                     ${shownMedia.map((m, idx) => `
@@ -1699,6 +1821,8 @@ function renderEditorView(container) {
         </div>
       </div>
 
+      <div id="writingTools" class="writing-tools"></div>
+      <button type="button" class="btn btn-primary btn-sm" id="mobileSave">保存</button>
       <p class="draft-status" role="status" id="draftStatus">停笔后自动保存草稿</p>
       <div class="form-grid-2">
         <div class="form-group">
@@ -1706,7 +1830,7 @@ function renderEditorView(container) {
           <input type="text" class="form-input" id="diaryTitle" placeholder="给这一天起个可爱的标题吧~" value="${escapeHtml(draft.title)}">
         </div>
         <div class="form-group">
-          <label for="diaryDate">🗓️ 日期时间</label>
+          <label for="diaryDate">🗓️ 归属日期与时间</label><button type="button" id="fixLocalDate" class="text-action" hidden>固定当前日期</button>
           <input type="datetime-local" class="form-input" id="diaryDate" value="${escapeHtml(toLocalDateTimeInput(draft.date))}">
         </div>
       </div>
@@ -1738,6 +1862,7 @@ function renderEditorView(container) {
       <div class="form-group">
         <div class="form-label-row">
           <label for="diaryContent">📝 内容</label>
+          <button id="lookUp" class="text-action" type="button">翻查旧文</button>
           <span class="char-counter" id="charCounter">${(draft.content || '').length} 字</span>
         </div>
         <textarea class="form-input" id="diaryContent" placeholder="今天发生了什么有趣的事情呢？">${escapeHtml(draft.content)}</textarea>
@@ -1784,6 +1909,9 @@ function renderEditorView(container) {
     </section>
   `;
 
+  attachWriting({draft, books:books(), show:showDialog, workspace:()=>state.workspace,
+    entries:()=>currentRows().sort(compareDiaryDates), getDiary,
+    saveWorkspace:updateWorkspace, changed:drafts.changed, save:saveCurrentDiary, alert:showToast });
   // 绑定表单输入
   const titleEl = document.getElementById('diaryTitle');
   const dateEl = document.getElementById('diaryDate');
@@ -1956,6 +2084,12 @@ async function saveCurrentDiary() {
     return;
   }
 
+  const timeInput = document.getElementById('diaryDate');
+  if (!timeInput.value || !timeInput.validity.valid) {
+    showToast('请填写有效的归属日期和时间','warning');
+    timeInput.focus();
+    return;
+  }
   const tagInput = document.getElementById('tagInputInline');
   if (tagInput && tagInput.value.trim()) {
     tagInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean).forEach((t) => {
@@ -1976,6 +2110,8 @@ async function saveCurrentDiary() {
     weather: draft.weather,
     tags: [...draft.tags],
     date: draft.date || now,
+    ...(draft.localDate ? {localDate:draft.localDate} : {}),
+    ...(bookId(draft)!=='main' ? {bookId:draft.bookId} : {}),
     createdAt: existing ? (existing.createdAt || existing.date) : now,
     updatedAt: now,
     ...(existing?.copiedFrom ? { copiedFrom: existing.copiedFrom } : {}),
@@ -2007,6 +2143,7 @@ async function saveCurrentDiary() {
     await acceptChange(result);
     cleanupEditorTempMedia();
     calendarMonth = null;
+    switchBook(bookId(diaryRecord));
     revealDiary(diaryRecord.id);
     state.activeDiaryId = spread.matches ? diaryRecord.id : null;
     state.currentView = 'list';
@@ -2030,7 +2167,7 @@ async function saveCurrentDiary() {
 function renderDetailView(container, diary) {
   const mood = getMoodByEmoji(diary.mood);
   const weather = getWeatherByEmoji(diary.weather);
-  const parts = getDateParts(diary.date);
+  const parts = getDateParts(diaryTime(diary));
   const images = (diary.media || []).filter((m) => m.type !== 'video');
   const videos = (diary.media || []).filter((m) => m.type === 'video');
 
@@ -2051,7 +2188,7 @@ function renderDetailView(container, diary) {
         <div class="detail-date-stamp">
           <div class="stamp-day">${escapeHtml(parts.day)}</div>
           <div class="stamp-weekday">${escapeHtml(parts.yearMonthLabel)}</div>
-          <div class="stamp-time">${escapeHtml(parts.weekday)} ${escapeHtml(formatTime(diary.date))}</div>
+          <div class="stamp-time">${escapeHtml(parts.weekday)} ${escapeHtml(formatTime(diaryTime(diary)))}</div>
         </div>
         <div class="detail-title-group">
           <h1 class="view-title">${escapeHtml(diary.title || '无标题日记')}</h1>
@@ -2062,6 +2199,7 @@ function renderDetailView(container, diary) {
         </div>
       </div>
 
+      <div class="entry-time">归属 ${escapeHtml(diaryTime(diary).replace('T',' '))} · 保存于 ${escapeHtml(toLocalDateTimeInput(diary.updatedAt ?? diary.createdAt ?? diary.date).replace('T',' '))}</div>
       <div class="view-content">${escapeHtml(diary.content || '这一天还没有写下文字…')}</div>
 
       ${pendingMediaNote(diary)}
@@ -2330,7 +2468,7 @@ async function openBackupModal() {
     </div>
     <div class="backup-section">
       <h3>${secure ? '导出加密备份' : '导出完整备份'}</h3>
-      <p>${secure ? '使用当前日记本密码加密。明文导出与文件同步已关闭。' : 'ZIP 保留原始附件，也可以为备份单独设置密码。'}仅包含已保存日记，不含草稿、回收站及历史。</p>
+      <p>${secure ? '使用当前日记本密码加密。明文导出与文件同步已关闭。' : 'ZIP 保留原始附件，也可以为备份单独设置密码。'}包含所有手账的已保存日记，不含草稿、回收站及历史。单本导出请到「手账 → 书架」。</p>
       <div class="backup-btn-row">
         ${secure ? '' : '<button class="btn btn-primary btn-sm" id="exportZipBtn">下载 ZIP</button>'}
         <button class="btn btn-secondary btn-sm" id="exportEncryptedBtn">加密下载 .cdiary</button>
@@ -2347,6 +2485,8 @@ async function openBackupModal() {
       </div>
     </div>
 
+    <div id="volumePanel" class="backup-section"></div>
+    ${secure ? '<div id="encryptedSync" class="backup-section"></div>' : ''}
     <div class="backup-section">
       <h3>整库迁移</h3>
       <p>始终加密。除已保存日记和附件外，勾选需要带走的内容。不会复制本机密码或同步文件授权。</p>
@@ -2354,7 +2494,7 @@ async function openBackupModal() {
         <label><input type="checkbox" id="moveDrafts"> 草稿和待存附件</label>
         <label><input type="checkbox" id="moveTrash"> 回收站</label>
         <label><input type="checkbox" id="moveHistory"> 文字历史</label>
-        <label><input type="checkbox" id="movePrefs"> 主题和偏好</label>
+        <label><input type="checkbox" id="movePrefs"> 主题、模板和偏好</label>
       </div>
       <button class="btn btn-primary btn-sm" id="exportMigration">下载加密迁移文件</button>
     </div>
@@ -2399,6 +2539,8 @@ async function openBackupModal() {
     </div>
   `;
 
+  volumePanel(body,{rows:state.diaries,download:downloadBlob,active:rev=>!locking && rev===state.libraryRevision,notify:showToast});
+  sealed.render();
   renderBackupStatus();
   document.getElementById('exportMigration').onclick = () => exportMigration();
   document.getElementById('verifyBackupBtn').onclick = () => document.getElementById('verifyInput').click();
@@ -2593,16 +2735,16 @@ async function handleExport(includeMedia, allowPartial = false) {
   }
 }
 
-async function handleImportFile(file) {
+async function handleImportFile(files) {
   if (state.currentView === 'editor') {
     showToast('请先保存或退出编辑，再导入备份', 'warning');
     return;
   }
   try {
     showToast('正在解析备份文件…', 'info', 1500);
-    const parsed = await readBackup(file, requestFilePassword);
+    const parsed = await readFiles(files, requestFilePassword);
     if (!parsed) return;
-    const imported = await reviewImport(parsed, file.name, {
+    const imported = await reviewImport(parsed, files.length===1 ? files[0].name : files.length+' 个文件', {
       show: showDialog, confirm: confirmAction, secure: isEncrypted(), lock: withSyncLock,
       busy: () => state.currentView === 'editor',
       organize: () => {
@@ -2614,6 +2756,7 @@ async function handleImportFile(file) {
     if (!imported) return;
     const { result, mode, pauseSync, preferences } = imported;
     if (pauseSync) {
+      sealed.stop();
       await loadBinding(await getSavedBackupHandle());
       updates?.postMessage('binding');
     }
@@ -2625,10 +2768,14 @@ async function handleImportFile(file) {
       selectTheme(preferences.theme);
       try { localStorage.setItem('cute-diary-theme', preferences.theme); } catch { /* 本页仍可切换主题 */ }
     }
+    state.filters = {};
     state.searchQuery = state.collection = state.moodFilter = state.tagFilter = '';
     acceptLibrary(await getTimeline(), true);
+    if (parsed.singleBook && books().some(b=>b.id===parsed.singleBook)) switchBook(parsed.singleBook);
+    else if (!currentRows().length && state.diaries.length) switchBook(bookId(state.diaries[0]));
     calendarMonth = null;
     document.getElementById('backupModal').classList.remove('active');
+    document.getElementById('partList')?.replaceChildren();
     state.currentView = 'list';
     state.activeDiaryId = null;
     render();

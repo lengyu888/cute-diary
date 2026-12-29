@@ -1,6 +1,8 @@
 import { generateId } from './constants.js';
+import { entryFields, validTemplates } from './catalog.js';
 
 // 整库迁移只允许显式列出的个人偏好，不接收密钥、同步句柄或备份状态。
+
 function check(value) {
   if (!value) throw new Error('迁移文件中的草稿、历史或设置无效');
 }
@@ -14,7 +16,7 @@ function textFields(row) {
 }
 function fields(row) {
   check(date(row.date) && typeof row.mood === 'string' && typeof row.weather === 'string');
-  return { ...textFields(row), date: row.date, mood: row.mood, weather: row.weather };
+  return { ...textFields(row), ...entryFields(row), date: row.date, mood: row.mood, weather: row.weather };
 }
 function reference(m) {
   check(typeof m?.id === 'string' && m.id && ['image','video'].includes(m.type));
@@ -116,5 +118,5 @@ export async function parseMigration(files, raw, parsed) {
       records, media, tagInput: String(d.tagInput || '') };
   }) ?? null;
   parsed.diaries = active;
-  return { preferences: prefs, trash, drafts, trashIncluded: extra.trashIncluded, historyIncluded: extra.historyIncluded };
+  return { preferences: prefs, templates: extra.templates ? validTemplates(extra.templates) : null, trash, drafts, trashIncluded: extra.trashIncluded, historyIncluded: extra.historyIncluded };
 }

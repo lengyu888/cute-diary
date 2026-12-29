@@ -1,5 +1,7 @@
 import { escapeHtml, formatDate, getMoodByEmoji } from './constants.js';
 
+import { diaryTime } from './catalog.js';
+
 const themes = {
   cute: ['草莓可爱', '粉色点点 · 奶油纸', '#f9e6ec'],
   ivory: ['米白纸页', '胡桃木 · 细横线', '#e8dece'],
@@ -18,7 +20,7 @@ export function selectTheme(theme) {
 const initial = document.documentElement.dataset.theme;
 selectTheme(Object.hasOwn(themes, initial) ? initial : 'cute');
 
-export function renderThemes(body) {
+export function renderThemes(body, change) {
   body.innerHTML = '<div class="papers">' + Object.entries(themes).map(([id, [title, note]]) =>
     `<button class="paper-sample" data-paper="${id}" data-theme="${id}" type="button">
       <span aria-hidden="true"><i></i></span><strong>${title}</strong><small>${note}</small>
@@ -26,6 +28,7 @@ export function renderThemes(body) {
   selectTheme(document.documentElement.dataset.theme);
   body.querySelectorAll('[data-paper]').forEach(button => {
     button.onclick = () => {
+      if (change) return change(button.dataset.paper);
       selectTheme(button.dataset.paper);
       try { localStorage.setItem('cute-diary-theme', button.dataset.paper); } catch { /* 当前页仍可用 */ }
     };
@@ -33,20 +36,20 @@ export function renderThemes(body) {
 }
 
 export function anniversary(entry, now = new Date()) {
-  const date = new Date(entry.date);
+  const date = new Date(diaryTime(entry));
   return date.getFullYear() < now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
 }
 
 export function renderReview(body, diaries, open, year) {
-  const years = [...new Set(diaries.map(d => new Date(d.date).getFullYear()))].sort((a,b) => b-a);
+  const years = [...new Set(diaries.map(d => new Date(diaryTime(d)).getFullYear()))].sort((a,b) => b-a);
   year ??= years[0] ?? new Date().getFullYear();
-  const rows = diaries.filter(d => new Date(d.date).getFullYear() === year);
-  const days = new Set(rows.map(d => formatDate(d.date)));
+  const rows = diaries.filter(d => new Date(diaryTime(d)).getFullYear() === year);
+  const days = new Set(rows.map(d => formatDate(diaryTime(d))));
   const moods = new Map();
   const months = Array(12).fill(0);
   const today = diaries.filter(d => anniversary(d));
   for (const d of rows) {
-    months[new Date(d.date).getMonth()]++;
+    months[new Date(diaryTime(d)).getMonth()]++;
     if (d.mood) moods.set(d.mood, (moods.get(d.mood) || 0) + 1);
   }
   body.innerHTML = `
@@ -63,7 +66,7 @@ export function renderReview(body, diaries, open, year) {
       `<div class="mood-row"><span>${escapeHtml(icon)} ${getMoodByEmoji(icon)?.label || ''}</span>
        <meter min="0" max="${rows.length}" value="${n}"></meter> ${n} 篇</div>`).join('') || '<p>这一年还没有心情记录。</p>'}
     <h3>那年今日</h3>
-    ${today.map((d, i) => `<button class="memory" data-memory="${i}">${formatDate(d.date)}　${escapeHtml(d.title || '无标题日记')}</button>`).join('') || '<p>往年的今天还没有日记。</p>'}`;
+    ${today.map((d, i) => `<button class="memory" data-memory="${i}">${formatDate(diaryTime(d))}　${escapeHtml(d.title || '无标题日记')}</button>`).join('') || '<p>往年的今天还没有日记。</p>'}`;
   body.querySelector('select').onchange = e => renderReview(body, diaries, open, Number(e.target.value));
   body.querySelectorAll('[data-memory]').forEach(b => { b.onclick = () => open(today[b.dataset.memory].id); });
 }

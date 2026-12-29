@@ -12,7 +12,7 @@ async function compute({ kind, payload }) {
     for (let i = 0; i < payload.rows.length; i += 32) {
       const group = await Promise.all(payload.rows.slice(i, i + 32).map(async row => {
         const d = await decodeRecord(payload.key, 'diaries', row);
-        return [d.id, (d.content || '').toLowerCase()];
+        return [d.id, d.content || ''];
       }));
       records.push(...group);
     }
@@ -21,13 +21,16 @@ async function compute({ kind, payload }) {
   }
   if (kind === 'patch' && index?.revision === payload.before) {
     if (payload.content == null) index.records.delete(payload.id);
-    else index.records.set(payload.id, payload.content.toLowerCase());
+    else index.records.set(payload.id, payload.content);
     index.revision = payload.revision;
     return;
   }
   if (kind === 'search' && index?.revision === payload.revision) {
     const hits = [];
-    for (const [id, text] of index.records) if (text.includes(payload.query)) hits.push(id);
+    for (const [id, text] of index.records) {
+      const pos = text.toLowerCase().indexOf(payload.query);
+      if (pos >= 0) hits.push([id, text.slice(Math.max(0,pos-32),pos+payload.query.length+92)]);
+    }
     return hits;
   }
   throw new Error('索引已更新，请重新搜索');

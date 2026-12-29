@@ -428,7 +428,7 @@ export async function compressVideoWithAudio(fileOrBlob, options = {}) {
   }
 }
 
-export async function prepareMediaFromFile(file, { autoCompress = false, compressThreshold = 0, onProgress, signal } = {}) {
+export async function prepareMediaFromFile(file, { autoCompress = false, compressThreshold = 0, onProgress, signal, approveCompression } = {}) {
   const isVideo = file.type.startsWith('video/');
   const isImage = file.type.startsWith('image/');
   if (!isVideo && !isImage) {
@@ -442,13 +442,13 @@ export async function prepareMediaFromFile(file, { autoCompress = false, compres
 
   if (isVideo && autoCompress && file.size >= compressThreshold) {
     const result = await compressVideoWithAudio(file, { onProgress, signal });
-    if (result.blob.size < file.size) {
+    if (result.blob.size < file.size && await approveCompression?.(file,result)) {
       finalBlob = result.blob;
       compressed = true;
       audioWarning = result.audioWarning;
       const ext = result.mimeType.includes('mp4') ? 'mp4' : 'webm';
       finalName = file.name.replace(/\.[^.]+$/, '') + `_compressed.${ext}`;
-    } else {
+    } else if (result.blob.size >= file.size) {
       audioWarning = '压缩后体积未减小，已保留原视频';
     }
   } else if (typeof onProgress === 'function') {

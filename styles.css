@@ -5,7 +5,7 @@
   box-sizing: border-box;
 }
 
-:root, .paper-sample[data-theme="cute"] {
+:root, .paper-sample[data-theme="cute"], .book-cover[data-theme="cute"] {
   /* Core Palette */
   --binding: #e996b0;
   --desk: #fae8ee;
@@ -2449,4 +2449,123 @@ textarea.form-input {
   .move-options { grid-template-columns: minmax(0,1fr); }
   .detail-panel .panel-actions { gap: 5px; }
   .detail-panel .panel-actions .btn { font-size: .76rem; padding-inline: 8px; }
+}
+
+/* 书架与书写工具沿用当前纸张、装订和墨色。 */
+#settingsModal .dialog-card { width:min(100%,630px); max-width:630px; }
+#settingsNav { flex-wrap:wrap; flex-shrink:0; }
+#settingsNav button { padding:8px 7px; }
+.brand,.brand-text,.search-box,.active-filter-chip { min-width:0; }
+.brand-text h1 { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.studio-fields,.writing-tools,.shelf,.album-strip,.studio-pair { display:grid; gap:12px; min-width:0; }
+.studio-fields { margin:14px 0; text-align:left; }
+.studio-fields label:not(.studio-check) { display:grid; gap:6px; min-width:0; }
+.studio-pair { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.studio-fields :is(input:not([type=checkbox]),select),.writing-tools select,#volumeMode {
+  min-width:0; max-width:100%; font:inherit; padding:8px; color:var(--ink); background:var(--paper);
+  border:1px solid var(--border-ink); border-radius:8px;
+}
+.studio-check,.tag-options label { cursor:pointer; color:var(--ink); }
+.studio-check input,.tag-options input { accent-color:var(--strawberry-deep); }
+.tag-options { display:flex; flex-wrap:wrap; gap:12px; max-height:160px; overflow:auto; }
+.studio-fields .tag-options label { display:flex; align-items:center; overflow-wrap:anywhere; }
+.active-filter-chip,.active-filters-bar,.current-book,.studio-hint,#editionSummary { overflow-wrap:anywhere; white-space:normal; }
+#rangeError { color:var(--danger); }
+#templateBody { min-height:150px; }
+.writing-tools {
+  grid-template-columns:auto auto auto auto minmax(0,1fr); gap:8px; align-items:center;
+  padding-block:6px; font-size:.8rem;
+}
+.writing-tools select { padding:6px 3px; }
+#editorBook { width:100%; }
+#moreFilters { flex-shrink:0; }
+.entry-time { margin:0 0 15px; font: .78rem/1.6 var(--font-sans); color:var(--ink-soft); }
+#fixLocalDate { width:fit-content; font-size:.76rem; margin-left:8px; padding:0; text-decoration:underline; }
+#referenceText { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.9; padding:12px;
+  background:var(--paper-warm); color:var(--ink); max-height:38dvh; overflow:auto; }
+#lookUp { margin-left:auto; padding-block:0; }
+#mobileSave { display:none; }
+.writing-focus #timelinePage, .writing-focus .spiral-spine,.writing-focus .notebook-page::before,
+.writing-focus .form-group:has(#moodSelector),.writing-focus .form-group:has(#weatherSelector),
+.writing-focus .form-group:has(#uploadDropzone),.writing-focus .form-group:has(#tagEditor) { display:none; }
+.writing-focus #diaryContent { min-height:47dvh; }
+.writing-focus .notebook-page::after { width:100%; right:0; left:0; border-radius:20px; }
+.writing-focus #entryPage { grid-column:1/-1; width:100%; max-width:860px; justify-self:center; margin:0; }
+.writing-focus #focusWriting { color:var(--ink); }
+.diary-preview mark { color:var(--butter-ink); background:var(--butter); }
+.shelf { grid-template-columns:repeat(3,minmax(0,1fr)); gap:20px; margin:18px 0 26px; }
+.book-cover {
+  background:linear-gradient(to right,#0001 6px,transparent 9px, #0001 12px,transparent 13px),var(--desk);
+  color:var(--ink); position:relative; aspect-ratio: .8; display:flex; justify-content:space-between;
+  flex-direction:column; align-items:center; padding:20px 8px 17px 18px; border:none; text-align:center;
+  border-left:4px solid var(--binding); border-radius:4px 12px 12px 4px;
+  box-shadow:0 2px 0 var(--paper),0 4px 0 var(--binding),0 7px 8px #30161420;
+  min-width:0; gap:12px; font:1.08rem Georgia,"Songti SC",SimSun,serif; cursor:pointer;
+}
+.book-cover[aria-pressed=true]::after {
+  position:absolute; right:12px; top:0; width:13px; height:28px; background:var(--strawberry-deep);
+  clip-path:polygon(0 0,100% 0,100% 100%,50% 76%,0 100%); content:"";
+}
+.book-cover strong { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.book-cover small { font: .72rem var(--font-sans); }
+.book-seal,.print-cover span {
+  border: 1px solid currentColor; outline:1px solid currentColor; outline-offset:3px;
+  width:32px; height:32px; line-height:30px; color:var(--strawberry-deep); transform:rotate(-5deg);
+}
+.studio-table { width:100%; margin:12px 0; text-align:right; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+.studio-table :is(td,th) { border-bottom:1px dashed var(--border-ink); padding:6px 1px; }
+.studio-table :is(td,th):first-child { text-align:left; }
+.studio-hint { font-size:.82rem; line-height:1.65; }
+#settingsBody .review-line,#volumePanel .review-line { flex-wrap:wrap; }
+.album-strip { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.album-strip button { text-align:left; min-width:0; background:var(--paper); border:1px solid var(--border-ink);
+  color:var(--ink); cursor:pointer; box-shadow:var(--shadow-polaroid); padding:6px; font:inherit; }
+.album-strip span { display:block; aspect-ratio:1.35; overflow:hidden; background:var(--blush-soft); }
+.album-strip img { width:100%; height:100%; object-fit:cover; }
+.album-strip small { display:block; color:var(--ink-soft); margin-block:6px; }
+.album-strip strong { display:block; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.compare-cols video { display:block; width:100%; max-height:34dvh; background:#222; }
+@media (max-width:1023px) {
+  #mobileSave { display:block; position:fixed; right:18px; z-index:6; box-shadow:var(--shadow-pop);
+    bottom:calc(14px + var(--keyboard-gap,0px) + env(safe-area-inset-bottom)); padding:10px 22px; min-height:44px; }
+  #entryPage:has(#mobileSave) { padding-bottom:66px; }
+  #diaryContent { scroll-margin-bottom:75px; }
+}
+@media (max-width:540px) {
+  #settingsNav { justify-content:start; padding-top:7px; gap:2px; }
+  #settingsNav button { padding:7px 8px; }
+  .shelf,.album-strip { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+  .book-cover { font-size:.95rem; }
+  .search-row { gap:5px; }
+  #moreFilters,#sortToggleBtn { padding-inline:9px; }
+  .writing-tools { grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+  #editorBook { grid-column:1/-1; }
+  .studio-pair { gap:6px; }
+  .studio-fields input[type=date] { width:100%; padding:6px 0; font-size:.78rem; }
+}
+@media (max-width:360px) { .studio-pair { grid-template-columns:1fr; } }
+
+/* 打印层只挂载用户确认过的手账内容。 */
+#printBook { display:block; z-index:1300; overflow:auto; background:#332922bd; padding:0; overscroll-behavior:contain; }
+#printBook nav { position:sticky; top:0; z-index:1; background:var(--paper); display:flex; justify-content:center; gap:16px; padding:12px; }
+.print-paper { color:#352c23; font: 12pt/1.95 "Songti SC","Noto Serif CJK SC",SimSun,serif;
+  width:min(100%,210mm); margin:0 auto; overflow-wrap:anywhere; }
+.print-paper > * { margin:22px auto; padding:clamp(24px,6vw,20mm); background:#fffcf6; }
+.print-cover { text-align:center; min-height:65vh; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:32px; }
+.print-cover span { color:#97533f; }
+.print-index p { display:flex; gap:15px; padding-top:10px; border-bottom:1px dotted #aa9384; break-inside:avoid; }
+.print-index span { flex-shrink:0; }
+.print-paper article p { white-space:pre-wrap; margin-top:1em; orphans:3; widows:3; }
+.print-paper article h2,.print-paper article small { break-after:avoid; }
+.print-paper figure { break-inside:avoid; margin:1em auto; text-align:center; }
+.print-paper img { display:block; max-height:215mm; max-width:100%; margin:auto; object-fit:contain; }
+.print-paper figcaption { font-size:10pt; }
+@page { size:A4; margin:20mm 18mm; }
+@media print {
+  html:has(#printBook),body:has(#printBook) { height:auto; overflow:visible; background:white; display:block; }
+  body:has(#printBook)>:not(#printBook),#printBook nav { display:none !important; }
+  #printBook { position:static; height:auto; overflow:visible; background:white; }
+  .print-paper,.print-paper > * { background:white; margin:0; padding:0; width:100%; }
+  .print-cover { min-height:220mm; }
+  .print-paper > * + * { break-before:page; }
 }

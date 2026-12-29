@@ -37,7 +37,8 @@ async function* entries(snapshot, partial, progress) {
   yield ['diaries.json', await fileJobs.run('json', diaries)];
   yield ['manifest.json', json({
     format: snapshot.migration ? 'cute-diary-migration' : 'cute-diary-zip', version: 3, exportedAt: new Date().toISOString(),
-    revision: snapshot.revision, incomplete: partial, count: diaries.length, media
+    revision: snapshot.revision, incomplete: partial, count: diaries.length, media,
+    books:snapshot.books, singleBook:snapshot.singleBook, volume:snapshot.volume
   })];
 }
 
@@ -70,12 +71,12 @@ async function encryptedWriter({ key, salt }, write) {
   };
 }
 
-export async function exportArchive({ write, password, allowPartial = false, progress, scope = null } = {}) {
+export async function exportArchive({ write, password, allowPartial = false, progress, scope = null, singleBook = null, part = null } = {}) {
   const credentials = backupKey();
   if (scope && (allowPartial || (!credentials && !(password?.trim().length >= 8)))) {
     throw new Error('整库迁移需要加密且必须包含完整附件');
   }
-  const snapshot = await backupSnapshot(true, scope);
+  const snapshot = part || await backupSnapshot(true, scope, singleBook);
   if (snapshot.missing && !allowPartial) throw new Error('有附件缺失，请先检查完整性并补回附件');
   const partial = allowPartial;
   const parts = [];
@@ -133,7 +134,20 @@ export async function readBackup(file, requestPassword) {
     attach(rec.path, rec.blobType || rec.mimeType || 'application/octet-stream', rec.type === 'video' ? 'videos' : 'images');
     if (rec.thumbPath) attach(rec.thumbPath, rec.thumbType || 'image/webp', 'thumbnails');
   }
-  const parsed = parseBackupData({ diaries, media: manifest.media, incomplete: manifest.incomplete }, media);
+  const parsed = parseBackupData({ diaries, books:manifest.books, media: manifest.media, incomplete: manifest.incomplete }, media);
+  if (manifest.singleBook) {
+    if (typeof manifest.singleBook !== 'string' || diaries.some(d=>(d.bookId || 'main')!==manifest.singleBook)) {
+      throw new Error('手账范围与清单不一致');
+    }
+    parsed.singleBook = manifest.singleBook;
+  }
+  if (manifest.volume) {
+    const { id, index, total, count } = manifest.volume;
+    if (typeof id!=='string' || !id || !Number.isSafeInteger(index) || !Number.isSafeInteger(total) ||
+        index<1 || index>total || total>65534 || !Number.isSafeInteger(count) || count<diaries.length ||
+        migration || manifest.singleBook || parsed.incomplete) throw new Error('分卷标记无效');
+    parsed.volume = { id,index,total,count };
+  }
   if (migration) parsed.migration = await parseMigration(files, diaries, parsed);
   if (media.size + 2 !== files.size) throw new Error('ZIP 附件数量不符');
   return { ...parsed, encrypted };

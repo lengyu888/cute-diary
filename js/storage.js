@@ -1,3 +1,4 @@
+import { bookId, validBooks, validTemplates } from './catalog.js';
 import { fileJobs } from './jobs.js';
 import { blobToDataUrl, generateId } from './constants.js';
 export { parseBackupData } from './backup.js';
@@ -143,13 +144,35 @@ export async function getDiary(id) {
   return (await readOne(id)).diary;
 }
 
+async function workspace(raw) {
+  if (!raw) return { books: [], templates: [] };
+  const { books, templates } = await decodeRecord(activeKey, 'workspace', raw.value);
+  return { books, templates };
+}
+
+async function packWorkspace(value, key = activeKey) {
+  const data = { id: 'workspace', books: validBooks(value.books), templates: validTemplates(value.templates) };
+  return { key: 'workspace', value: await encodeRecord(key, 'workspace', data) };
+}
+
+export async function saveWorkspace(value, revision) {
+  const packed = await packWorkspace(value);
+  return withTransaction('meta', 'readwrite', async tx => {
+    const meta = tx.objectStore('meta');
+    await verifyVersion(meta, { revision });
+    meta.put(packed);
+    return commitRevision(meta, revision);
+  });
+}
+
 export async function getTimeline(retry = true) {
-  const [rows, total, current] = await withTransaction(stores, 'readonly', tx => Promise.all([
+  const [rows, total, current, raw] = await withTransaction(stores, 'readonly', tx => Promise.all([
     reqPromise(tx.objectStore('summaries').getAll()),
-    reqPromise(tx.objectStore('diaries').count()), version(tx.objectStore('meta'))
+    reqPromise(tx.objectStore('diaries').count()), version(tx.objectStore('meta')), reqPromise(tx.objectStore('meta').get('workspace'))
   ]));
   if (rows.length === total) {
-    return splitLibrary(await mapRows(rows, row => decodeRecord(activeKey, 'summaries', row)), current.revision);
+    return { ...splitLibrary(await mapRows(rows, row => decodeRecord(activeKey, 'summaries', row)), current.revision),
+      workspace: await workspace(raw) };
   }
   // 旧库首次解锁后才建立摘要。空间不足时仍可阅读和导出原始库。
   const source = await snapshot();
@@ -165,7 +188,7 @@ export async function getTimeline(retry = true) {
     if (retry && err.code === 'REVISION_CHANGED') return getTimeline(false);
     if (err.name !== 'QuotaExceededError') throw err;
   }
-  return splitLibrary(source.rows.map(summaryOf), source.revision);
+  return { ...splitLibrary(source.rows.map(summaryOf), source.revision), workspace: source.workspace };
 }
 
 export async function searchRows(revision) {
@@ -213,15 +236,15 @@ function splitLibrary(rows, revision) {
 // 先读取同一时刻的 Blob 引用，再在事务外做密码运算，以免 IndexedDB 提前提交。
 async function snapshot({ files = false, drafts = false } = {}) {
   const names = drafts ? [...stores, 'drafts'] : stores;
-  const [rows, media, saved, versions] = await withTransaction(names, 'readonly', tx => Promise.all([
+  const [rows, media, saved, versions, raw] = await withTransaction(names, 'readonly', tx => Promise.all([
     reqPromise(tx.objectStore('diaries').getAll()),
     files === true ? reqPromise(tx.objectStore('media').getAll()) :
       files ? Promise.all(files.map(id => reqPromise(tx.objectStore('media').get(id)))) : [],
     drafts ? reqPromise(tx.objectStore('drafts').getAll()) : [],
-    version(tx.objectStore('meta'))
+    version(tx.objectStore('meta')), reqPromise(tx.objectStore('meta').get('workspace'))
   ]));
   const result = await mapRows(rows, async row => normalize(await decodeRecord(activeKey, 'diaries', row)));
-  return { rows: result, media, saved, ...versions };
+  return { rows: result, media, saved, workspace: await workspace(raw), ...versions };
 }
 
 export function libraryRevision() {
@@ -229,8 +252,8 @@ export function libraryRevision() {
 }
 
 export async function getLibrary() {
-  const { rows, revision, draftRevision } = await snapshot();
-  return { ...splitLibrary(rows, revision), draftRevision };
+  const { rows, revision, draftRevision, workspace } = await snapshot();
+  return { ...splitLibrary(rows, revision), draftRevision, books:workspace.books };
 }
 
 export async function getAllDiaries() {
@@ -272,6 +295,7 @@ export async function changePassword(current, next) {
   const summaries = await encodeSummaries(source.rows, key);
   const media = await convertRows('media', source.media, key, activeKey);
   const drafts = await convertRows('drafts', source.saved, key, activeKey);
+  const packed = await packWorkspace(source.workspace, key);
   await withTransaction([...stores, 'drafts'], 'readwrite', async tx => {
     const meta = tx.objectStore('meta');
     await verifyVersion(meta, source, true);
@@ -283,6 +307,8 @@ export async function changePassword(current, next) {
     // 旧同步文件是明文。切换加密时清除绑定和凭据，原文件不再写入。
     for (const name of ['backupFileHandle', 'backupFileName', 'autoSyncEnabled', 'backupToken',
       'syncedRevision', 'lastSyncAt']) meta.delete(name);
+    meta.put(packed);
+    meta.delete('encryptedFile');
     meta.put({ key: 'vault', value: config });
     commitRevision(meta, source.revision);
   });
@@ -494,17 +520,18 @@ function isUsableMedia(rec) {
 }
 
 // 流式导出保留快照中的文件引用，按需读取并释放单个明文附件。
-export async function backupSnapshot(includeMedia = true, scope = null) {
+export async function backupSnapshot(includeMedia = true, scope = null, singleBook = null) {
   const source = await snapshot({ files: includeMedia, drafts: !!scope?.drafts });
   const { revision } = source;
-  const diaries = source.rows.filter(d => !d.deletedAt || scope?.trash).map(d => {
+  const books = source.workspace.books.filter(b => !singleBook || singleBook === b.id);
+  const diaries = source.rows.filter(d => (!d.deletedAt || scope?.trash) && (!singleBook || bookId(d) === singleBook)).map(d => {
     const { history, copiedFrom, ...row } = d;
     if (scope?.history && history) row.history = history;
     return row;
   });
   const migration = scope && {
     trashIncluded: !!scope.trash, historyIncluded: !!scope.history,
-    preferences: scope.preferences || null, drafts: null
+    templates: scope.preferences ? source.workspace.templates : null, preferences: scope.preferences || null, drafts: null
   };
   if (scope?.drafts) {
     migration.drafts = await convertRows('drafts', source.saved, null, activeKey);
@@ -535,8 +562,9 @@ export async function backupSnapshot(includeMedia = true, scope = null) {
     }
   }
   const key = activeKey;
-  async function* attachments({ skipDamaged = false } = {}) {
+  async function* attachments({ skipDamaged = false, only } = {}) {
     for (const row of records) {
+      if (only && !only.has(row.id)) continue;
       let rec;
       try {
         rec = await decodeRecord(key, 'media', row);
@@ -548,7 +576,7 @@ export async function backupSnapshot(includeMedia = true, scope = null) {
       yield rec;
     }
   }
-  return { diaries, revision, records, attachments, missing: missing.size, migration };
+  return { diaries, books, singleBook, revision, records, attachments, missing: missing.size, migration };
 }
 
 export async function checkMediaIntegrity() {
@@ -559,7 +587,7 @@ export async function checkMediaIntegrity() {
 }
 
 export async function buildBackupPayload({ includeMedia = true, allowPartial = false, onProgress } = {}) {
-  const { diaries, revision, records, attachments, missing } = await backupSnapshot(includeMedia);
+  const { diaries, revision, records, attachments, missing, books } = await backupSnapshot(includeMedia);
   let incomplete = includeMedia && missing > 0;
   if (incomplete && !allowPartial) {
     throw new Error(`有 ${missing} 个附件缺失或待恢复，已停止完整备份。请合并原备份，或检查媒体完整性后导出可用内容。`);
@@ -578,7 +606,7 @@ export async function buildBackupPayload({ includeMedia = true, allowPartial = f
   }
   incomplete ||= media.length !== records.length;
   return {
-    format: 'cute-diary-backup',
+    format: 'cute-diary-backup', ...(books.length ? { books } : {}),
     version: '2.0',
     exportedAt: new Date().toISOString(),
     includesMedia: includeMedia,
@@ -713,9 +741,10 @@ async function retainDraftFiles(saved, removed) {
 
 export async function applyImportedData({
   diaries, mediaRecords, mode = 'merge', expectedRevision, expectedDraftRevision,
-  choices, migration, pauseSync = false, bindingToken, bindingEnabled
+  choices, migration, books = [], pauseSync = false, bindingToken, bindingEnabled, volume, singleBook
 }) {
   if (!['merge', 'replace'].includes(mode)) throw new Error('未知导入方式');
+  if (mode === 'replace' && (volume || singleBook)) throw new Error('单本或单卷文件只能合并，请选择完整备份进行覆盖');
   const restore = mode === 'replace' ? migration : null;
   if (restore) diaries = [...diaries, ...restore.trash];
   const ids = new Set(mediaRecords.map(m => m.id));
@@ -753,6 +782,13 @@ export async function applyImportedData({
     mediaRecords.forEach(m => files.push(m));
     result = { diaries, addedCount: diaries.length, updatedCount: 0, repairedCount: 0 };
   }
+  const incomingBooks = validBooks(books);
+  const byBook = new Map(source.workspace.books.map(b => [b.id,b]));
+  const selectedBooks = new Set([...changes.values()].map(bookId));
+  for (const b of incomingBooks) {
+    if (mode === 'replace' || (selectedBooks.has(b.id) && !byBook.has(b.id))) byBook.set(b.id,b);
+  }
+  const packed = await packWorkspace({ books: [...byBook.values()], templates: restore?.templates ?? source.workspace.templates });
   const summaries = await encodeSummaries([...changes.values()]);
   const rows = await convertRows('diaries', changes.values(), activeKey);
   const encoded = await convertRows('media', files, activeKey);
@@ -763,14 +799,17 @@ export async function applyImportedData({
     const entries = tx.objectStore('diaries');
     const media = tx.objectStore('media');
     await verifyVersion(meta, source, keepDrafts || !!restore?.drafts);
+    const sealed = activeKey && (await reqPromise(meta.get('encryptedFile')))?.value;
     if (bindingToken !== undefined) {
-      const token = (await reqPromise(meta.get('backupToken')))?.value ?? null;
-      const enabled = !!(await reqPromise(meta.get('autoSyncEnabled')))?.value;
+      const token = (activeKey ? sealed?.token : (await reqPromise(meta.get('backupToken')))?.value) ?? null;
+      const enabled = activeKey ? !!sealed?.enabled : !!(await reqPromise(meta.get('autoSyncEnabled')))?.value;
       if (bindingToken !== token || (bindingEnabled !== undefined && bindingEnabled !== enabled)) {
         throw new Error('同步绑定已更改，请重新确认导入');
       }
     }
-    if (pauseSync) meta.put({ key: 'autoSyncEnabled', value: false });
+    meta.put(packed);
+    if (pauseSync && sealed) meta.put({key:'encryptedFile',value:{...sealed,enabled:false}});
+    else if (pauseSync) meta.put({ key: 'autoSyncEnabled', value: false });
     if (mode === 'replace') {
       entries.clear();
       tx.objectStore('summaries').clear();

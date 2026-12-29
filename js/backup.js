@@ -1,5 +1,7 @@
 import { dataUrlToBlob, generateId } from './constants.js';
 
+import { entryFields, validBooks } from './catalog.js';
+
 function check(ok, message) {
   if (!ok) throw new Error('备份文件无效：' + message);
 }
@@ -103,7 +105,7 @@ export function parseBackupData(rawJson, archiveFiles = null) {
     return {
       ...(raw.favorite === true ? { favorite: true } : {}),
       ...(raw.pinned === true ? { pinned: true } : {}),
-      id, date, title: raw.title || '', content: raw.content || '',
+      ...entryFields(raw), id, date, title: raw.title || '', content: raw.content || '',
       mood: raw.mood || '', weather: raw.weather || '',
       tags: array(raw.tags, 'tags').map(t => String(t).trim()).filter(Boolean),
       createdAt: validDate(raw.createdAt ?? date), updatedAt: validDate(raw.updatedAt ?? date),
@@ -112,5 +114,6 @@ export function parseBackupData(rawJson, archiveFiles = null) {
   });
   check(!light || !records.size, '轻量备份包含媒体数据');
   check(referenced.size === records.size, '存在没有对应日记的媒体');
-  return { diaries, mediaRecords: [...records.values()], light, incomplete };
+  const books = validBooks(data.books ?? []);
+  return { diaries, mediaRecords: [...records.values()], light, incomplete, books };
 }

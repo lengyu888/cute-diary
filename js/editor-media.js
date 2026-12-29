@@ -5,7 +5,23 @@ import {
 } from './media.js';
 
 // 仅管理编辑器中的临时附件，正式入库由保存日记的事务统一处理。
-export function createEditorMedia({ state, drafts, showToast, openLightbox, hydrateThumbnails }) {
+export function createEditorMedia({ state, drafts, showToast, showDialog, openLightbox, hydrateThumbnails }) {
+  async function approveCompression(original,result) {
+    const urls=[original,result.blob].map(blob=>URL.createObjectURL(blob));
+    try {
+      return await showDialog({
+        title:'视频压缩预览',
+        message:'请检查画面和声音。选择压缩版后，保存日记时才会替换原件。'+(result.audioWarning || ''),
+        mount(root) {
+          root.innerHTML='<div class="compare-cols">'+urls.map((url,i)=>
+            '<section><strong>'+(i?'压缩版':'原视频')+' · '+formatFileSize(i?result.blob.size:original.size)+
+            '</strong><video controls playsinline preload="metadata" src="'+url+'"></video></section>').join('')+'</div>';
+        },
+        buttons:[{label:'保留原视频',value:false},{label:'使用压缩版',value:true,variant:'btn-primary'}]
+      });
+    } finally { urls.forEach(url=>URL.revokeObjectURL(url)); }
+  }
+
   function enqueueMediaFiles(files) {
     let accepted = 0;
     files.forEach((file) => {
@@ -49,7 +65,7 @@ export function createEditorMedia({ state, drafts, showToast, openLightbox, hydr
 
         try {
           const record = await prepareMediaFromFile(next.file, {
-            autoCompress: state.autoCompressVideo,
+            autoCompress: state.autoCompressVideo, approveCompression,
             compressThreshold: COMPRESS_THRESHOLD_BYTES,
             signal: next.controller.signal,
             onProgress: (pct) => {
@@ -317,6 +333,8 @@ export function createEditorMedia({ state, drafts, showToast, openLightbox, hydr
         return;
       }
 
+      if (!await approveCompression(sourceRecord.blob,result)) return;
+      if (!state.editorMedia.includes(meta)) return;
       const newMeta = await extractVideoMetadata(result.blob);
       const oldSize = sourceRecord.blob.size;
       const ext = result.mimeType.includes('mp4') ? 'mp4' : 'webm';

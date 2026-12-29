@@ -1,5 +1,5 @@
 // 对比不依赖本机时钟。引用的文件按块读取，避免把整个视频复制进内存。
-async function sameBlob(left, right) {
+export async function sameBlob(left, right) {
   if (!left || !right) return !left && !right;
   if (left.size !== right.size) return false;
   const step = 1024 * 1024;
@@ -13,6 +13,7 @@ async function sameBlob(left, right) {
 
 export function differences(a, b) {
   const pairs = [
+    ['所属手账', a.bookId || 'main', b.bookId || 'main'], ['归属时间',a.localDate,b.localDate],
     ['标题', a.title, b.title], ['正文', a.content, b.content],
     ['日期', new Date(a.date).getTime(), new Date(b.date).getTime()],
     ['标签', a.tags, b.tags], ['心情', a.mood, b.mood], ['天气', a.weather, b.weather],
@@ -85,7 +86,8 @@ export async function compareLibrary(parsed, current, readFile) {
     }
     rows.push({ entry, local, kind, diff, repair });
   }
-  const identical = !parsed.light && !parsed.incomplete && rows.length === current.diaries.length &&
+  const sameBooks = JSON.stringify(parsed.books || []) === JSON.stringify(current.books || []);
+  const identical = sameBooks && !parsed.volume && !parsed.singleBook && !parsed.light && !parsed.incomplete && rows.length === current.diaries.length &&
     rows.every(({ kind, local, entry }) => kind === 'same' &&
       ['createdAt','updatedAt'].every(k => new Date(local[k] ?? local.date).getTime() === new Date(entry[k]).getTime()) &&
       local.media.every((ref,i) => {
