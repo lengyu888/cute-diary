@@ -87,7 +87,7 @@ async function write(page, title, withImage = false) {
         checks.push((await verifyBackup(parsed)).identical);
       }
       return [conn.version, row.body instanceof Blob && !row.preview, d.title, d.media.length,
-        (await db.loadDraft('pending')).fields.title, ...checks, (await caches.keys()).some(k => k.endsWith(':v4.0.0'))];
+        (await db.loadDraft('pending')).fields.title, ...checks, (await caches.keys()).some(k => k.endsWith(':v4.0.1'))];
     }, backups);
     assert.deepEqual(results, [3, true, '原版手账', 1, '待续写', true, true, true, true]);
     await page.context().setOffline(true);

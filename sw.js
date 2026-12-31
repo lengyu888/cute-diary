@@ -1,6 +1,6 @@
 // 修改应用资源时递增版本号。每个 Pages 子目录只管理自己的缓存。
 const PREFIX = 'cute-diary:' + self.registration.scope + ':';
-const CACHE_NAME = PREFIX + 'v4.0.0';
+const CACHE_NAME = PREFIX + 'v4.0.1';
 const ASSETS = new Set([
   './', './index.html', './styles.css', './manifest.json', './icons/icon.svg',
   './js/catalog.js', './js/writing.js', './js/search.js', './js/shelf.js',

@@ -1634,6 +1634,47 @@ textarea.form-input {
   margin-top: 3px;
 }
 
+.help-guide {
+  overflow-wrap: anywhere;
+}
+
+.help-guide strong,
+.help-guide summary {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.help-guide details {
+  border-top: 1px dashed var(--border-dashed);
+}
+
+.help-guide details:first-of-type {
+  margin-top: 10px;
+}
+
+.help-guide summary {
+  padding: 11px 0;
+  font-size: .86rem;
+  cursor: pointer;
+}
+
+.help-guide summary::marker,
+.help-guide li::marker {
+  color: var(--strawberry-deep);
+  font-weight: 700;
+}
+
+.help-guide details[open] {
+  padding-bottom: 12px;
+}
+
+.help-guide details p {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--blush-soft);
+}
+
 .help-body code {
   background: var(--blush-soft);
   color: var(--strawberry-deep);
