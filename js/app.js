@@ -36,9 +36,10 @@ import {
 
 import { readFiles, volumePanel } from './volumes.js';
 import { encryptedSync } from './secure-sync.js';
-import { saveWorkspace } from './storage.js';
+import { latestWriting, saveWorkspace } from './storage.js';
 import { bookId, catalog, diaryTime } from './catalog.js';
 import { attachWriting, trackKeyboard } from './writing.js';
+import { startingTemplate } from './template-picker.js';
 import { accepts, filterNote, pickFilters, snippet, chooseDay } from './search.js';
 import { renderShelf, renderAlbum } from './shelf.js';
 import { renderPublication } from './publish.js';
@@ -151,7 +152,7 @@ function showDialog({ title = '提示', message = '', buttons = [], mount }) {
       actionsEl.appendChild(button);
     });
 
-    mount?.(extra, actionsEl);
+    mount?.(extra, actionsEl, finish);
     modal.classList.add('active');
     modal.querySelector('.dialog-card').scrollTop = 0;
     modal.querySelector('#confirmCloseBtn').focus({ preventScroll: true });
@@ -430,6 +431,21 @@ const perBookFilters = new Map();
 const books = () => catalog(state.workspace.books,[...state.diaries,...state.trash],document.documentElement.dataset.theme);
 const currentBook = () => books().find(b=>b.id===state.book) || books()[0];
 const currentRows = () => state.diaries.filter(d => bookId(d) === state.book);
+
+let writingSave;
+async function updateWriting(change) {
+  const workspace = { ...state.workspace, ...change };
+  const revision = state.libraryRevision;
+  writingSave = saveWorkspace(workspace,revision,true);
+  try {
+    await writingSave;
+    if (revision === state.libraryRevision) {
+      workspace.writingRevision++;
+      state.workspace = workspace;
+    }
+    updates?.postMessage('writing');
+  } finally { writingSave = null; }
+}
 
 async function updateWorkspace(change) {
   const workspace = { ...state.workspace, ...change };
@@ -711,6 +727,13 @@ async function initApp() {
           return;
         }
         await refreshLibrary();
+        if (event.data === 'writing' || event.type === 'focus') {
+          const revision = state.libraryRevision;
+          const updated = await latestWriting(state.workspace.writingRevision,revision);
+          if (updated && revision === state.libraryRevision && updated.writingRevision > state.workspace.writingRevision) {
+            state.workspace = updated;
+          }
+        }
         if (event.data !== 'library') {
           await loadBinding(await getSavedBackupHandle());
           if (event.data === 'synced') state.syncFailed = false;
@@ -880,7 +903,7 @@ function bindGlobalEvents() {
     if (e.key === 'Tab') {
       const active = [...document.querySelectorAll('.dialog-modal.active')].at(-1);
       if (active) {
-        const stops = [...active.querySelectorAll('button, input, select, a[href]')].filter(
+        const stops = [...active.querySelectorAll('button, input, select, textarea, summary, [tabindex="0"], a[href]')].filter(
           node => !node.disabled && node.getClientRects().length
         );
         if (stops.length && (!active.contains(document.activeElement) ||
@@ -915,7 +938,7 @@ function bindGlobalEvents() {
   // 提醒尚未保存的编辑及未完成的写入。
   window.addEventListener('beforeunload', (e) => {
     if (locking) return;
-    if (changingVault || sealed.busy() || state.queueProcessing || state.compressingMediaId || drafts.needsSave() || state.saving || state.syncInProgress) {
+    if (writingSave || changingVault || sealed.busy() || state.queueProcessing || state.compressingMediaId || drafts.needsSave() || state.saving || state.syncInProgress) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -1080,9 +1103,10 @@ async function navigateHome() {
 async function startNewDiary(date = new Date()) {
   if (!(await confirmLeaveEditorIfDirty())) return;
   state.activeDiaryId = null;
+  const starter = startingTemplate(state.workspace, state.book);
   state.editorDraft = {
     title: '',
-    content: '',
+    content: starter?.text || '',
     mood: '',
     weather: '',
     tags: [],
@@ -1095,6 +1119,12 @@ async function startNewDiary(date = new Date()) {
   state.uploadQueue = [];
   state.currentView = 'editor';
   render();
+  if (starter) {
+    const text = document.getElementById('diaryContent');
+    const pos = starter.group ? text.value.indexOf('\n')+1 : text.value.length;
+    text.setSelectionRange(pos,pos);
+    document.getElementById('clearStarter').hidden = false;
+  }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -1859,13 +1889,25 @@ function renderEditorView(container) {
         </div>
       </div>
 
-      <div class="form-group">
-        <div class="form-label-row">
+      <div class="form-group writing-content">
+        <div class="form-label-row content-tools">
           <label for="diaryContent">📝 内容</label>
+          <span class="char-counter" id="charCounter"></span>
+          <button id="writerTemplate" class="text-action" type="button" aria-haspopup="dialog">模板</button>
+          <button id="writerEmoji" class="text-action" type="button" aria-haspopup="dialog">😊 表情</button>
+          <button id="showPrompt" class="text-action" type="button" hidden>灵感</button>
           <button id="lookUp" class="text-action" type="button">翻查旧文</button>
-          <span class="char-counter" id="charCounter">${(draft.content || '').length} 字</span>
         </div>
-        <textarea class="form-input" id="diaryContent" placeholder="今天发生了什么有趣的事情呢？">${escapeHtml(draft.content)}</textarea>
+        <div class="writing-prompt" id="writingPrompt" hidden>
+          <span id="promptText" aria-live="polite"></span>
+          <div>
+            <button id="nextPrompt" class="text-action" type="button">换一个</button>
+            <button id="usePrompt" class="text-action" type="button">写下来</button>
+            <button id="hidePrompt" class="text-action" type="button" aria-label="收起回忆提示">×</button>
+          </div>
+        </div>
+        <button id="clearStarter" class="text-action" type="button" hidden>本篇改用空白页</button>
+        <textarea class="form-input" id="diaryContent" placeholder="今天发生了什么有趣的事情呢？"></textarea>
       </div>
 
       <div class="form-group">
@@ -1909,14 +1951,14 @@ function renderEditorView(container) {
     </section>
   `;
 
-  attachWriting({draft, books:books(), show:showDialog, workspace:()=>state.workspace,
-    entries:()=>currentRows().sort(compareDiaryDates), getDiary,
-    saveWorkspace:updateWorkspace, changed:drafts.changed, save:saveCurrentDiary, alert:showToast });
   // 绑定表单输入
   const titleEl = document.getElementById('diaryTitle');
   const dateEl = document.getElementById('diaryDate');
   const contentEl = document.getElementById('diaryContent');
-  const charCounter = document.getElementById('charCounter');
+  contentEl.value = draft.content;
+  const moodChanged = attachWriting({draft, books:books(), show:showDialog, workspace:()=>state.workspace,
+    entries:()=>currentRows().sort(compareDiaryDates), getDiary,
+    saveWorkspace:updateWriting, changed:drafts.changed, save:saveCurrentDiary, alert:showToast });
 
   titleEl.addEventListener('input', () => {
     draft.title = titleEl.value;
@@ -1933,7 +1975,6 @@ function renderEditorView(container) {
 
   contentEl.addEventListener('input', () => {
     draft.content = contentEl.value;
-    charCounter.textContent = `${contentEl.value.length} 字`;
     drafts.changed();
   });
 
@@ -1943,6 +1984,7 @@ function renderEditorView(container) {
     if (!btn) return;
     const emoji = btn.dataset.emoji;
     draft.mood = draft.mood === emoji ? '' : emoji;
+    moodChanged();
     drafts.changed();
     document.querySelectorAll('#moodSelector .emoji-option').forEach((el) => {
       el.classList.toggle('selected', el.dataset.emoji === draft.mood);
@@ -2136,6 +2178,8 @@ async function saveCurrentDiary() {
   state.saving = true;
   document.getElementById('app').inert = true;
   try {
+    // 快速插入表情并立即保存时，让偏好写入先结束。其失败不影响正文保存。
+    await writingSave?.catch(() => {});
     const result = await changeDiary({
       draft: await drafts.settle(), expected: existing, diary: diaryRecord, records: [...state.editorPendingRecords.values()]
     });

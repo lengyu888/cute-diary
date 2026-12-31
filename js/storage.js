@@ -1,4 +1,5 @@
 import { bookId, validBooks, validTemplates } from './catalog.js';
+import { writerPrefs } from './writer-prefs.js';
 import { fileJobs } from './jobs.js';
 import { blobToDataUrl, generateId } from './constants.js';
 export { parseBackupData } from './backup.js';
@@ -145,23 +146,45 @@ export async function getDiary(id) {
 }
 
 async function workspace(raw) {
-  if (!raw) return { books: [], templates: [] };
-  const { books, templates } = await decodeRecord(activeKey, 'workspace', raw.value);
-  return { books, templates };
+  if (!raw) return { books: [], templates: [], writer: writerPrefs(), writingRevision:0 };
+  const data = await decodeRecord(activeKey, 'workspace', raw.value);
+  const templates = validTemplates(data.templates);
+  return { books:data.books, templates, writer:writerPrefs(data.writer,templates), writingRevision:raw.writingRevision ?? 0 };
 }
 
 async function packWorkspace(value, key = activeKey) {
   const data = { id: 'workspace', books: validBooks(value.books), templates: validTemplates(value.templates) };
+  data.writer = writerPrefs(value.writer, data.templates);
   return { key: 'workspace', value: await encodeRecord(key, 'workspace', data) };
 }
 
-export async function saveWorkspace(value, revision) {
+// 书写偏好只随整库迁移导出。单独记版本，避免每次插入表情都重新同步全部附件。
+async function putWorkspace(meta, packed, previous, writingOnly = false) {
+  const current = await reqPromise(meta.get('workspace'));
+  const revision = current?.writingRevision ?? 0;
+  if (revision !== (previous.writingRevision ?? 0)) {
+    throw new Error('书写设置已在另一页修改，请重新打开后再试');
+  }
+  packed.writingRevision = writingOnly ? revision + 1 : revision;
+  meta.put(packed);
+}
+
+export async function latestWriting(since, revision) {
+  const raw = await withTransaction('meta','readonly',async tx => {
+    const meta = tx.objectStore('meta');
+    if ((await version(meta)).revision !== revision) return;
+    return reqPromise(meta.get('workspace'));
+  });
+  if (raw?.writingRevision > since) return workspace(raw);
+}
+
+export async function saveWorkspace(value, revision, writingOnly = false) {
   const packed = await packWorkspace(value);
   return withTransaction('meta', 'readwrite', async tx => {
     const meta = tx.objectStore('meta');
     await verifyVersion(meta, { revision });
-    meta.put(packed);
-    return commitRevision(meta, revision);
+    await putWorkspace(meta,packed,value,writingOnly);
+    return writingOnly ? revision : commitRevision(meta, revision);
   });
 }
 
@@ -307,7 +330,7 @@ export async function changePassword(current, next) {
     // 旧同步文件是明文。切换加密时清除绑定和凭据，原文件不再写入。
     for (const name of ['backupFileHandle', 'backupFileName', 'autoSyncEnabled', 'backupToken',
       'syncedRevision', 'lastSyncAt']) meta.delete(name);
-    meta.put(packed);
+    await putWorkspace(meta,packed,source.workspace);
     meta.delete('encryptedFile');
     meta.put({ key: 'vault', value: config });
     commitRevision(meta, source.revision);
@@ -531,6 +554,7 @@ export async function backupSnapshot(includeMedia = true, scope = null, singleBo
   });
   const migration = scope && {
     trashIncluded: !!scope.trash, historyIncluded: !!scope.history,
+    writer: scope.preferences ? source.workspace.writer : null,
     templates: scope.preferences ? source.workspace.templates : null, preferences: scope.preferences || null, drafts: null
   };
   if (scope?.drafts) {
@@ -788,7 +812,10 @@ export async function applyImportedData({
   for (const b of incomingBooks) {
     if (mode === 'replace' || (selectedBooks.has(b.id) && !byBook.has(b.id))) byBook.set(b.id,b);
   }
-  const packed = await packWorkspace({ books: [...byBook.values()], templates: restore?.templates ?? source.workspace.templates });
+  const packed = await packWorkspace({
+    books: [...byBook.values()], templates: restore?.templates ?? source.workspace.templates,
+    writer: restore?.templates ? restore.writer : source.workspace.writer
+  });
   const summaries = await encodeSummaries([...changes.values()]);
   const rows = await convertRows('diaries', changes.values(), activeKey);
   const encoded = await convertRows('media', files, activeKey);
@@ -807,7 +834,7 @@ export async function applyImportedData({
         throw new Error('同步绑定已更改，请重新确认导入');
       }
     }
-    meta.put(packed);
+    await putWorkspace(meta,packed,source.workspace);
     if (pauseSync && sealed) meta.put({key:'encryptedFile',value:{...sealed,enabled:false}});
     else if (pauseSync) meta.put({ key: 'autoSyncEnabled', value: false });
     if (mode === 'replace') {

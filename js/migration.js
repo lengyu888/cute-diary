@@ -1,5 +1,6 @@
 import { generateId } from './constants.js';
 import { entryFields, validTemplates } from './catalog.js';
+import { writerPrefs } from './writer-prefs.js';
 
 // 整库迁移只允许显式列出的个人偏好，不接收密钥、同步句柄或备份状态。
 
@@ -118,5 +119,7 @@ export async function parseMigration(files, raw, parsed) {
       records, media, tagInput: String(d.tagInput || '') };
   }) ?? null;
   parsed.diaries = active;
-  return { preferences: prefs, templates: extra.templates ? validTemplates(extra.templates) : null, trash, drafts, trashIncluded: extra.trashIncluded, historyIncluded: extra.historyIncluded };
+  const templates = extra.templates ? validTemplates(extra.templates) : null;
+  return { preferences: prefs, templates, writer: templates ? writerPrefs(extra.writer, templates) : null,
+    trash, drafts, trashIncluded: extra.trashIncluded, historyIncluded: extra.historyIncluded };
 }

@@ -9,7 +9,8 @@ const assets = ['index.html', 'sw.js', 'styles.css', 'manifest.json', 'icons/ico
   ...fs.readdirSync(path.join(__dirname, '../js')).filter(f => f.endsWith('.js')).map(f => 'js/' + f)];
 const types = { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const { execFileSync } = require('node:child_process');
-const version = process.argv.includes('v32') ? '05bc549abe8878ec03591e27ac91e1c122fded13' : '9b5c96cf09c7e06e83a970aaf3d3ebbabf2e7b76';
+const version = process.argv.includes('v40') ? '63010428dbc9bddd628d88d390a11c3c64e548e3' :
+  process.argv.includes('v32') ? '05bc549abe8878ec03591e27ac91e1c122fded13' : '9b5c96cf09c7e06e83a970aaf3d3ebbabf2e7b76';
 const original = new Map();
 for (const file of execFileSync('git', ['ls-tree', '-r', '--name-only', version], { encoding: 'utf8' }).split('\n')) {
   if (assets.includes(file)) original.set(file, execFileSync('git', ['show', version + ':' + file]));
@@ -48,6 +49,12 @@ async function write(page, title, withImage = false) {
     await page.goto('http://127.0.0.1:' + host.address().port + '/cute-diary/');
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await write(page, '原版手账', true);
+    if (process.argv.includes('v40')) {
+      await page.evaluate(async () => {
+        const db = await import('./js/storage.js');
+        await db.saveWorkspace({ books:[], templates:[{name:'旧模板',text:'第一行\n第二行🌙'}] },await db.libraryRevision());
+      });
+    }
     const backups = await page.evaluate(async () => {
       const db = await import('./js/storage.js');
       const { exportArchive } = await import('./js/archive.js');
@@ -57,6 +64,10 @@ async function write(page, title, withImage = false) {
       const files = [new Blob([JSON.stringify(await db.buildBackupPayload())]), (await exportArchive()).blob];
       await db.changePassword(null, 'previous password');
       files.push((await exportArchive()).blob);
+      if (db.saveWorkspace) {
+        const preferences={theme:'cute',sortOrder:'desc',idleMinutes:5,reminderDays:7,historyLimit:5,autoCompressVideo:false};
+        files.push((await exportArchive({scope:{preferences,drafts:true}})).blob);
+      }
       return Promise.all(files.map(async f => Array.from(new Uint8Array(await f.arrayBuffer()))));
     });
     old = false;
@@ -82,14 +93,24 @@ async function write(page, title, withImage = false) {
       const row = await new Promise(resolve => { req.onsuccess = () => resolve(req.result); });
       conn.close();
       const checks = [];
-      for (const file of files) {
+      for (const file of files.slice(0,3)) {
         const parsed = await readBackup(new Blob([Uint8Array.from(file)]), () => 'previous password');
         checks.push((await verifyBackup(parsed)).identical);
       }
       return [conn.version, row.body instanceof Blob && !row.preview, d.title, d.media.length,
-        (await db.loadDraft('pending')).fields.title, ...checks, (await caches.keys()).some(k => k.endsWith(':v4.0.1'))];
+        (await db.loadDraft('pending')).fields.title, ...checks, (await caches.keys()).some(k => k.endsWith(':v4.1.0'))];
     }, backups);
     assert.deepEqual(results, [3, true, '原版手账', 1, '待续写', true, true, true, true]);
+    if (process.argv.includes('v40')) {
+      const legacy = await page.evaluate(async bytes => {
+        const {readBackup}=await import('./js/archive.js');
+        const {getTimeline}=await import('./js/storage.js');
+        const backup=await readBackup(new Blob([Uint8Array.from(bytes)]),()=> 'previous password');
+        const before=(await getTimeline()).workspace.templates[0];
+        return [before.name,before.text,backup.migration.templates[0].text,backup.migration.drafts[0].fields.title];
+      },backups[3]);
+      assert.deepEqual(legacy,['旧模板','第一行\n第二行🌙','第一行\n第二行🌙','待续写']);
+    }
     await page.context().setOffline(true);
     await page.reload();
     await unlock();
@@ -98,8 +119,14 @@ async function write(page, title, withImage = false) {
       const { exportArchive } = await import('./js/archive.js');
       return (await exportArchive()).blob.size > 0 && (await db.buildBackupPayload()).media.length === 1;
     }), true);
+    if (process.argv.includes('v40')) {
+      await page.click('#headerNewBtn');
+      await page.click('#writerTemplate');
+      await page.getByText('插入正文',{exact:true}).click();
+      assert.equal(await page.inputValue('#diaryContent'),'第一行\n第二行🌙');
+    }
     assert.deepEqual(errors, []);
-    console.log('PASS',version.slice(0,7),'-> V4.0, encrypted DB, draft, image, JSON/ZIP/CDIARY and offline reload');
+    console.log('PASS',version.slice(0,7),'-> V4.1, encrypted DB, draft, image, JSON/ZIP/CDIARY and offline reload');
   } finally {
     await browser.close();
   }

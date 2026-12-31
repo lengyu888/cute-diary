@@ -35,6 +35,7 @@ module.exports = write => ({
     await p.selectOption('#writerSize','22');
     await p.selectOption('#writerLeading','2.3');
     await p.click('#writerTemplate');
+    await p.click('#newTemplate');
     await p.fill('#templateName','每日三问');
     await p.fill('#templateBody','今天呢？');
     await p.getByRole('button',{name:'保存模板'}).click();

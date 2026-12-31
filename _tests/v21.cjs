@@ -34,6 +34,7 @@ const cases = {
   ...(process.argv.includes('benchmark') ? { benchmark: require('./benchmark.cjs') } : {}),
   ...require('./v32.cjs')(write),
   ...require('./v40.cjs')(write),
+  ...require('./v41.cjs')(write),
   async damagedMedia(page) {
     await write(page,'with photo',true);
     const result = await page.evaluate(async () => {
@@ -820,7 +821,7 @@ const cases = {
     for (const [name, run] of Object.entries(cases)) {
       if (process.argv.length > 2 && !process.argv.slice(2).includes(name)) continue;
       const ctx = await browser.newContext(name === 'localDates' ? { timezoneId: 'Asia/Shanghai' } : {});
-      ctx.setDefaultTimeout(name === 'large32' ? 25000 : name.endsWith('40') ? 12000 : 6500);
+      ctx.setDefaultTimeout(name === 'large32' ? 25000 : /4[01]$/.test(name) ? 12000 : 6500);
       const errors = [];
       ctx.on('weberror', e => errors.push(e.error().message));
       try {

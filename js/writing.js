@@ -1,7 +1,20 @@
 import { escapeHtml as esc, toLocalDateTimeInput } from './constants.js';
 import { bookId, diaryTime } from './catalog.js';
+import { nextPrompt } from './prompts.js';
+import { pickTemplate } from './template-picker.js';
+import { pickEmoji } from './emoji-picker.js';
 
 const el = id => document.getElementById(id);
+const segments = typeof Intl.Segmenter==='function' ? new Intl.Segmenter('zh') : null;
+
+// 忽略空白；带肤色、变体或连接符的组合表情按一个字计数。
+export function characterCount(text) {
+  if (!/[^\x00-\x7f\u3000-\u9fff]/.test(text)) return text.replace(/\s/g,'').length;
+  if (!segments) return Array.from(text.replace(/\s/g,'')).length;
+  let count = 0;
+  for (const {segment} of segments.segment(text)) if (segment.trim()) count++;
+  return count;
+}
 
 async function lookUp(show, entries, getDiary, text) {
   const selection = [text.selectionStart,text.selectionEnd,text.selectionDirection];
@@ -60,7 +73,6 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
   bar.innerHTML = `<button id="focusWriting" aria-pressed="false" type="button" class="text-action">专注</button>
     <select id="writerSize" aria-label="正文字号">${options([15,17,19,22,26],settings.size,' px')}</select>
     <select id="writerLeading" aria-label="正文行距">${options([1.5,1.9,2.3],settings.leading,' 倍')}</select>
-    <button class="text-action" id="writerTemplate" type="button">模板</button>
     <select id="editorBook" aria-label="所属手账">${books.map(b=>`<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select>`;
   el('editorBook').value = bookId(draft);
   el('editorBook').onchange = e => { draft.bookId = e.target.value; changed(); };
@@ -83,52 +95,77 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
     text.focus({ preventScroll: true });
     text.scrollIntoView({ block: 'nearest' });
   };
-  el('writerTemplate').onclick = async () => {
-    const items = workspace().templates;
-    let name, body, index;
-    const result = await show({
-      title: '书写模板', message: '保存为纯文本模板，或在光标处插入内容。模板保存在本机，整库迁移时可随偏好带走。',
-      mount(root,buttons) {
-        root.innerHTML = `<div class="studio-fields"><label>我的模板<select id="templateSelect"><option value="-1">新建模板</option>
-          ${items.map((t,i)=>`<option value="${i}">${esc(t.name)}</option>`).join('')}</select></label>
-          <input id="templateName" class="form-input" maxlength="40" placeholder="模板名称" aria-label="模板名称">
-          <textarea id="templateBody" class="form-input" placeholder="今天发生了什么？" aria-label="模板正文"></textarea></div>`;
-        const pick = el('templateSelect');
-        const read = () => {
-          index = Number(pick.value);
-          name = el('templateName').value;
-          body = el('templateBody').value;
-          buttons.children[1].disabled = index < 0;
-          buttons.children[2].disabled = !name.trim() || !body.trim();
-          buttons.children[3].disabled = !body.trim();
-        };
-        pick.onchange = () => {
-          el('templateName').value = items[pick.value]?.name || '';
-          el('templateBody').value = items[pick.value]?.text || '';
-          read();
-        };
-        root.querySelector('.studio-fields').oninput = read;
-        if (items.length) pick.value = '0';
-        pick.onchange();
-      },
-      buttons: [{ label:'取消' },{ label:'删除', value:'remove' },{ label:'保存模板', value:'store',variant:'btn-paper' },
-        { label:'插入正文',value:'insert',variant:'btn-primary' }]
-    });
-    if (!result || !text.isConnected) return;
-    if (result === 'insert') {
-      text.setRangeText(body, text.selectionStart, text.selectionEnd, 'end');
-      text.dispatchEvent(new Event('input'));
-      text.focus();
-      return;
+  // 保留选中文字，在选区末尾插入。弹窗里连续点表情时不唤起软键盘。
+  function insert(value, questions = false) {
+    if (!text.isConnected) return;
+    const firstQuestion = questions && !text.value;
+    const pos = text.selectionEnd;
+    text.setRangeText(value,pos,pos,'end');
+    text.dispatchEvent(new Event('input',{bubbles:true}));
+    if (firstQuestion) {
+      const start = text.value.indexOf('\n') + 1;
+      text.setSelectionRange(start,start);
+      text.scrollTop = 0;
+      displayHint(false);
     }
-    const templates = items.slice();
-    if (result === 'remove') templates.splice(index,1);
-    else templates[index < 0 ? items.length : index] = { name: name.trim(), text: body };
-    try {
-      await saveWorkspace({ templates });
-      alert(result === 'remove' ? '模板已删除' : '模板已保存');
-    } catch (err) { alert(err.message,'error'); }
+  }
+  const focusText = () => {
+    if (!text.isConnected || document.querySelector('.modal.active,dialog[open]')) return;
+    text.focus({preventScroll:true});
+    text.scrollIntoView({block:'nearest'});
   };
+  let saving = false, preferred;
+  async function pick(picker) {
+    if (saving) return;
+    const initial = workspace();
+    const book = books.find(b => b.id===bookId(draft)) || {id:bookId(draft),name:'当前手账'};
+    const {writer, templates, notice, selectedId} = await picker({show,initial,book,insert,preferred});
+    if (picker===pickTemplate) preferred=selectedId;
+    if (!text.isConnected) return;
+    focusText();
+    if (!notice && JSON.stringify(writer)===JSON.stringify(initial.writer)) return;
+    saving = true;
+    try {
+      if (initial!==workspace()) throw new Error('其他页面修改了手账，请重新打开面板再试');
+      await saveWorkspace(templates ? { writer,templates } : { writer });
+      if (notice) alert(notice,'success');
+    } catch (err) {
+      alert('书写设置未保存，'+err.message,'warning');
+    } finally { saving=false; }
+  }
+  el('writerTemplate').onclick = () => pick(pickTemplate);
+  el('writerEmoji').onclick = () => pick(pickEmoji);
+
+  const hint = el('writingPrompt'), promptText = el('promptText');
+  function suggest() {
+    promptText.textContent = nextPrompt(draft.mood,promptText.textContent);
+  }
+  function displayHint(open) {
+    hint.hidden = !open;
+    el('showPrompt').hidden = open;
+    if (open) suggest();
+  }
+  el('showPrompt').onclick = () => displayHint(true);
+  el('hidePrompt').onclick = () => displayHint(false);
+  el('nextPrompt').onclick = suggest;
+  el('usePrompt').onclick = () => {
+    insert(promptText.textContent+'\n');
+    displayHint(false);
+    focusText();
+  };
+  el('clearStarter').onclick = () => {
+    text.value = '';
+    text.dispatchEvent(new Event('input',{bubbles:true}));
+    displayHint(true);
+    focusText();
+  };
+  displayHint(!text.value);
+  const count = () => { el('charCounter').textContent = characterCount(text.value)+' 字'; };
+  count();
+  text.addEventListener('input',()=>{
+    el('clearStarter').hidden = true;
+    count();
+  });
   date.value = diaryTime(draft);
   const fix = el('fixLocalDate');
   fix.hidden = !!draft.localDate;
@@ -145,6 +182,7 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
   });
   el('lookUp').onclick = () => lookUp(show,entries(),getDiary,text);
   el('mobileSave').onclick = save;
+  return suggest;
 }
 
 export function trackKeyboard() {

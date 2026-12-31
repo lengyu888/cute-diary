@@ -2514,7 +2514,7 @@ textarea.form-input {
 #rangeError { color:var(--danger); }
 #templateBody { min-height:150px; }
 .writing-tools {
-  grid-template-columns:auto auto auto auto minmax(0,1fr); gap:8px; align-items:center;
+  grid-template-columns:auto auto auto minmax(0,1fr); gap:8px; align-items:center;
   padding-block:6px; font-size:.8rem;
 }
 .writing-tools select { padding:6px 3px; }
@@ -2524,7 +2524,113 @@ textarea.form-input {
 #fixLocalDate { width:fit-content; font-size:.76rem; margin-left:8px; padding:0; text-decoration:underline; }
 #referenceText { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.9; padding:12px;
   background:var(--paper-warm); color:var(--ink); max-height:38dvh; overflow:auto; }
-#lookUp { margin-left:auto; padding-block:0; }
+.content-tools { justify-content:flex-start; gap:4px 12px; }
+.content-tools .char-counter { margin-right:auto; color:var(--ink-soft); }
+.content-tools button { min-height:34px; }
+.writing-prompt {
+  display:flex; align-items:center; gap:2px 8px; flex-wrap:wrap;
+  margin:0 0 9px; padding:6px 10px; font-size:.84rem; line-height:1.65; color:var(--ink);
+  border-left:3px solid var(--binding); background:var(--blush-soft); border-radius:2px 9px 9px 2px;
+}
+#promptText { flex:1 1 170px; }
+#promptText::before { content:'✧'; color:var(--strawberry-deep); margin-right:5px; }
+.writing-prompt div { display:flex; margin-left:auto; align-items:center; gap:8px; }
+.writing-prompt button { font-size:.8rem; min-height:32px; }
+#hidePrompt { font-size:1.1rem; padding:0 4px; }
+
+/* 写作工具与纸页共用主题，目录和预览可各自翻阅。 */
+#confirmModal:has(.template-picker,.emoji-picker) .dialog-body { padding-block:0; }
+#confirmModal:has(.template-picker,.emoji-picker) .dialog-actions {
+  position:sticky; bottom:0; padding:12px 0; background:var(--paper);
+}
+#confirmModal:has(.emoji-picker) .dialog-card { max-width:610px; }
+.template-picker,.emoji-picker { color:var(--ink); }
+.pick-nav,.template-heading,.template-options,.picker-search,.picker-caption {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px;
+}
+.pick-nav,.picker-search { margin-bottom:12px; }
+.pick-nav button,#templateList button,.emoji-tabs button,#emojiChoices button {
+  cursor:pointer; color:var(--ink); background:none; border:0; border-radius:8px;
+  font:inherit; min-width:0; min-height:36px; padding:6px 10px;
+}
+:is(.pick-nav,#templateList,.emoji-tabs,#emojiChoices) button:hover { background:var(--blush-soft); }
+:is(.pick-nav,#templateList,.emoji-tabs) button[aria-pressed=true],#collectEmoji[aria-pressed=true] {
+  background:var(--blush); color:var(--ink); font-weight:700;
+}
+#newTemplate { margin-left:auto; color:var(--strawberry-deep); font-weight:700; }
+.template-spread { display:grid; grid-template-columns:minmax(0,30%) minmax(0,1fr); gap:18px; }
+#templateList,#templatePreview,#emojiChoices { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+#templateList { max-height:min(44dvh,336px); position:relative; }
+#templateList button { width:100%; text-align:left; min-height:42px; padding:8px; overflow-wrap:anywhere; }
+#templateList button span { margin-right:8px; }
+#templateList .studio-hint { padding:10px; }
+.template-paper {
+  padding:12px 16px; background:var(--surface,#fff); box-shadow:0 3px 10px var(--desk-dot);
+  border:1px solid var(--border-ink); border-radius:4px 14px 14px 4px; border-left:4px solid var(--binding);
+}
+.template-heading,.picker-caption { justify-content:space-between; }
+.template-heading strong { font-size:1rem; overflow-wrap:anywhere; }
+#templatePreview {
+  white-space:pre-wrap; overflow-wrap:anywhere; height:clamp(115px,28dvh,228px);
+  margin-top:8px; font-size:.94rem; line-height:1.9;
+  background:repeating-linear-gradient(transparent 0 calc(1.9em - 1px),var(--paper-line) calc(1.9em - 1px) 1.9em) local;
+}
+.template-options { margin-top:8px; gap:2px 12px; }
+#removeTemplate { color:var(--danger); }
+.template-right .studio-hint,.picker-caption span { color:var(--ink-soft); }
+.picker-search { flex-wrap:nowrap; }
+#emojiSearch { min-width:0; font-size:1rem; }
+#collectEmoji { flex-shrink:0; }
+.emoji-tabs { display:grid; grid-template-columns:repeat(12,1fr); gap:2px; }
+.emoji-tabs button,#emojiChoices button {
+  font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
+  padding:0; font-size:1.25rem; min-height:40px;
+}
+.picker-caption { font-size:.82rem; margin:12px 0 6px; }
+#emojiChoices {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(42px,1fr)); align-content:start;
+  height:362px; padding:4px; background:var(--surface,#fff);
+  border:1px solid var(--border-ink); border-radius:12px;
+}
+#emojiChoices button { min-height:44px; font-size:1.5rem; position:relative; }
+#emojiChoices button[data-star=true]::after {
+  content:'★'; position:absolute; font:12px var(--font-sans); color:var(--strawberry-deep); top:0; right:1px;
+}
+#emojiChoices p { grid-column:1/-1; padding:18px; text-align:center; }
+:is(#templateList,#emojiChoices) button:focus-visible { outline-offset:-2px; }
+@media (max-width:600px) {
+  .template-spread { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .pick-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:2px; }
+  .pick-nav button { padding:6px 2px; }
+  #newTemplate { grid-column:span 2; margin:0; }
+  #templateList { display:grid; grid-template-columns:1fr 1fr; max-height:144px; }
+  #templateList button { padding:5px 4px; min-height:36px; font-size:.83rem; }
+  #templateList button span { margin-right:4px; }
+  #templateList .studio-hint { grid-column:1/-1; }
+  .template-paper { padding:6px 10px; }
+  #templatePreview { height:9.5em; }
+  .emoji-tabs { grid-template-columns:repeat(6,1fr); }
+  .content-tools { gap:2px 7px; }
+  #promptText { flex-basis:100%; }
+  .content-tools button { font-size:.79rem; }
+}
+@media (max-height:760px),(max-width:600px) {
+  #emojiChoices { height:274px; }
+}
+@media (max-height:700px) {
+  #emojiChoices { height:186px; }
+  #templateList { max-height:108px; }
+  #templatePreview { height:5.7em; }
+}
+@media (max-width:1023px) {
+  #confirmModal:has(.emoji-picker,.template-picker,#templateBody) {
+    padding-bottom:calc(10px + var(--keyboard-gap,0px));
+  }
+  #confirmModal:has(.emoji-picker,.template-picker,#templateBody) .dialog-card {
+    max-height:min(94dvh, calc(100vh - var(--keyboard-gap,0px) - 30px));
+    scroll-padding-block:66px;
+  }
+}
 #mobileSave { display:none; }
 .writing-focus #timelinePage, .writing-focus .spiral-spine,.writing-focus .notebook-page::before,
 .writing-focus .form-group:has(#moodSelector),.writing-focus .form-group:has(#weatherSelector),
@@ -2579,8 +2685,7 @@ textarea.form-input {
   .book-cover { font-size:.95rem; }
   .search-row { gap:5px; }
   #moreFilters,#sortToggleBtn { padding-inline:9px; }
-  .writing-tools { grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
-  #editorBook { grid-column:1/-1; }
+  .writing-tools { gap:4px; }
   .studio-pair { gap:6px; }
   .studio-fields input[type=date] { width:100%; padding:6px 0; font-size:.78rem; }
 }

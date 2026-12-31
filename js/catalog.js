@@ -37,11 +37,18 @@ export function validBooks(rows) {
 
 export function validTemplates(rows) {
   if (!Array.isArray(rows)) throw new Error('模板格式错误');
-  return rows.map(({ name, text }) => {
+  const ids = new Set();
+  return rows.map(({ name, text, id }, i) => {
     if (typeof name !== 'string' || !name.trim() || typeof text !== 'string' || !text.trim()) {
       throw new Error('请填写模板名称和正文');
     }
-    return { name, text };
+    // V4.0 仅有名称和正文，允许同名。首次保存后，改名、删除其他模板都不影响引用。
+    if (typeof id !== 'string' || !/^user_[a-zA-Z0-9_-]{1,100}$/.test(id) || ids.has(id)) {
+      id = 'user_old_' + i;
+      while (ids.has(id)) id += '_';
+    }
+    ids.add(id);
+    return { id, name, text };
   });
 }
 
