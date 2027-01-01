@@ -54,20 +54,20 @@ export function renderAlbum(body, rows, open) {
       refs.push({ m, diary, month });
       if (seen.has(m.id)) continue;
       seen.add(m.id);
-      const yearStats = stats.get(year) || { image:0, video:0 };
+      const yearStats = stats.get(year) || { image:0, video:0, audio:0 };
       yearStats[m.type] += Number(m.size) || 0;
       stats.set(year,yearStats);
       total += Number(m.size) || 0;
     }
   }
   body.innerHTML = `<div class="review-line"><h3>本册相册</h3><strong>${seen.size} 个附件 · ${size(total)}</strong></div>
-    ${!refs.length ? '<p>给本册的日记添加照片或视频后，就能在这里按月翻看。</p>' : `
-    <table class="studio-table"><thead><tr><th>年份</th><th>照片</th><th>视频</th></tr></thead>
-    <tbody>${[...stats].reverse().map(([y,s])=>`<tr><td>${y}</td><td>${size(s.image)}</td><td>${size(s.video)}</td></tr>`).join('')}</tbody></table>
+    ${!refs.length ? '<p>给本册的日记添加照片、视频或录音后，就能在这里按月翻看。</p>' : `
+    <table class="studio-table"><thead><tr><th>年份</th><th>照片</th><th>视频</th><th>录音</th></tr></thead>
+    <tbody>${[...stats].reverse().map(([y,s])=>`<tr><td>${y}</td><td>${size(s.image)}</td><td>${size(s.video)}</td><td>${size(s.audio)}</td></tr>`).join('')}</tbody></table>
     <p class="studio-hint">按原件大小统计，共享附件归入首次出现的年份。点击缩略图可回到原日记。</p>
     <div class="studio-fields"><div class="studio-pair">
       <select id="albumMonth" aria-label="选择月份"><option value="">所有月份</option>${[...months].reverse().map(m=>`<option>${m}</option>`).join('')}</select>
-      <select id="albumType" aria-label="附件类型"><option value="">照片和视频</option><option value="image">照片</option><option value="video">视频</option></select>
+      <select id="albumType" aria-label="附件类型"><option value="">全部附件</option><option value="image">照片</option><option value="video">视频</option><option value="audio">录音</option></select>
     </div><label class="studio-check"><input type="checkbox" id="albumLarge"> 只看大文件（≥ 10 MB）</label></div>
     <div class="album-strip"></div><button class="text-action" id="albumMore">继续浏览</button>`}`;
   if (!refs.length) return;
@@ -79,11 +79,12 @@ export function renderAlbum(body, rows, open) {
     const group = matches.slice(page*24, ++page*24);
     for (const { m, diary, month } of group) {
       const btn = document.createElement('button');
-      btn.innerHTML = `<span>${m.type==='video'?'▶ 视频':'照片'}</span><small>${month} · ${size(m.size)}</small>
+      btn.innerHTML = `<span>${m.type==='video'?'▶ 视频':m.type==='audio'?'🎙️ 录音':'照片'}</span><small>${month} · ${size(m.size)}</small>
         <strong>${esc(diary.title || m.name)}</strong>`;
-      btn.title = m.name || '';
+      btn.title = m.caption || m.name || '';
       btn.onclick = () => open(diary.id);
       grid.append(btn);
+      if (m.type==='audio') continue;
       getMediaObjectUrl(m.id,{thumb:true}).then(url=>{
         if (!url || !btn.isConnected) return;
         const img = new Image();

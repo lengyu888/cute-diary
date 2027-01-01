@@ -21,7 +21,7 @@ async function markdown(rows, files, heading) {
     for (const d of rows) {
       lines.push('## '+md(title(d)), '', md(caption(d)), '', md(d.content).replaceAll('\n','  \n'), '');
       for (const ref of d.media) {
-        const label = md(ref.name || '附件');
+        const label = md(ref.caption || ref.name || '附件');
         lines.push((ref.type==='image'?'!':'')+'['+label+']('+paths.get(ref.id)+')','');
       }
     }
@@ -42,11 +42,12 @@ function preview(rows, files, heading, book) {
   const urls = new Map();
   function figure(ref) {
     const file = files.get(ref.id);
+    if (ref.type==='audio') return `<figure><figcaption>录音 · ${esc(ref.name)}（原件见 Markdown 附件）</figcaption></figure>`;
     const video = ref.type === 'video';
     const blob = video ? file.thumbBlob : file.blob;
     if (blob && !urls.has(ref.id)) urls.set(ref.id,URL.createObjectURL(blob));
     return `<figure>${blob ? `<img alt="" src="${urls.get(ref.id)}">`:''}
-      <figcaption>${video?'视频 · ':''}${esc(ref.name)}${video?'（原件见 Markdown 附件）':''}</figcaption></figure>`;
+      <figcaption>${video?'视频 · ':''}${esc(ref.caption || ref.name)}${video?'（原件见 Markdown 附件）':''}</figcaption></figure>`;
   }
   panel.innerHTML = `<nav><button class="btn btn-paper btn-sm" id="closePrint">返回</button>
     <button id="doPrint" class="btn btn-primary btn-sm" disabled>正在排版…</button></nav>

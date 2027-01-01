@@ -4,7 +4,7 @@ import { getMediaRecord } from './storage.js';
 // ObjectURL 缓存（避免反复创建与内存泄漏）
 const urlCache = new Map(); // cacheKey -> objectUrl
 
-export async function getMediaObjectUrl(id, { thumb = false, record = null } = {}) {
+export async function getMediaObjectUrl(id, { thumb = false, record = null, read } = {}) {
   const key = thumb ? `${id}:thumb` : `${id}:full`;
   if (urlCache.has(key)) {
     const url = urlCache.get(key);
@@ -13,11 +13,11 @@ export async function getMediaObjectUrl(id, { thumb = false, record = null } = {
     return url;
   }
 
-  const rec = record || await getMediaRecord(id, thumb);
+  const rec = record || await (read || getMediaRecord)(id, thumb);
   if (urlCache.has(key)) return urlCache.get(key);
   if (!rec) return null;
 
-  if (thumb && rec.type === 'video' && !rec.thumbBlob) {
+  if (thumb && rec.type !== 'image' && !rec.thumbBlob) {
     return null; // 视频无缩略图时不将 video blob 赋给 <img>
   }
 
@@ -33,7 +33,7 @@ export async function getMediaObjectUrl(id, { thumb = false, record = null } = {
 function trimCache() {
   // 已加载的图片可继续显示，正在播放的音视频仍需要其原始 URL。
   if (urlCache.size >= 96) {
-    const playing = new Set([...document.querySelectorAll('video')].map(el => el.src));
+    const playing = new Set([...document.querySelectorAll('audio,video')].map(el => el.src));
     for (const [id, url] of urlCache) {
       if (playing.has(url)) continue;
       URL.revokeObjectURL(url);
@@ -431,6 +431,11 @@ export async function compressVideoWithAudio(fileOrBlob, options = {}) {
 export async function prepareMediaFromFile(file, { autoCompress = false, compressThreshold = 0, onProgress, signal, approveCompression } = {}) {
   const isVideo = file.type.startsWith('video/');
   const isImage = file.type.startsWith('image/');
+  if (file.type.startsWith('audio/')) {
+    if (!file.size) throw new Error('录音为空');
+    return {id:generateId('audio'),type:'audio',blob:file,name:file.name,size:file.size,mimeType:file.type,
+      duration:file.recordedSeconds || null, thumbBlob:null, createdAt:new Date().toISOString()};
+  }
   if (!isVideo && !isImage) {
     throw new Error(`不支持的文件类型：${file.name}`);
   }

@@ -17,6 +17,7 @@ export function differences(a, b) {
     ['标题', a.title, b.title], ['正文', a.content, b.content],
     ['日期', new Date(a.date).getTime(), new Date(b.date).getTime()],
     ['标签', a.tags, b.tags], ['心情', a.mood, b.mood], ['天气', a.weather, b.weather],
+    ['回忆偏好', !!a.excludeMemory, !!b.excludeMemory],
     ['收藏', !!a.favorite, !!b.favorite], ['置顶', !!a.pinned, !!b.pinned]
   ];
   return pairs.filter(([,x,y]) => JSON.stringify(x ?? '') !== JSON.stringify(y ?? '')).map(([label]) => label);
@@ -52,7 +53,7 @@ export async function compareLibrary(parsed, current, readFile) {
         JSON.stringify(local.pendingMedia || []) !== JSON.stringify(entry.pendingMedia || [])) return false;
     for (let i = 0; i < local.media.length; i++) {
       const a = local.media[i], b = entry.media[i];
-      if (a.name !== b.name || a.type !== b.type || await mediaState(a.id,b.id) !== 'same') return false;
+      if ((a.caption || '') !== (b.caption || '') || a.name !== b.name || a.type !== b.type || await mediaState(a.id,b.id) !== 'same') return false;
     }
     return true;
   }

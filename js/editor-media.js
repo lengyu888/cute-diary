@@ -1,4 +1,5 @@
 import { COMPRESS_THRESHOLD_BYTES, escapeHtml, formatDuration, formatFileSize, generateId } from './constants.js';
+import { editPhoto, repeatedPhoto } from './photos.js';
 import { getMediaRecord } from './storage.js';
 import {
   compressVideoWithAudio, extractVideoMetadata, prepareMediaFromFile, registerTempObjectUrl, revokeMediaObjectUrl
@@ -25,7 +26,7 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
   function enqueueMediaFiles(files) {
     let accepted = 0;
     files.forEach((file) => {
-      if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+      if (!file.type.startsWith('image/') && !file.type.startsWith('video/') && !file.type.startsWith('audio/')) {
         showToast(`已跳过不支持的文件：${file.name}`, 'warning');
         return;
       }
@@ -74,6 +75,10 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
             }
           });
 
+          if (record.type==='image' && await repeatedPhoto(record.blob,state)) {
+            showToast('本篇已有相同照片，已保留两张，可按需移除','info');
+          }
+          next.controller.signal.throwIfAborted();
           // 提前注册预览 ObjectURL
           registerTempObjectUrl(`${record.id}:full`, record.blob);
           if (record.thumbBlob) {
@@ -182,7 +187,7 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
       return `
         <div class="queue-item" data-queue-id="${escapeHtml(item.queueId)}">
           <div class="queue-item-top">
-            <span class="queue-name" title="${escapeHtml(item.name)}">${isVideo ? '🎬' : '🖼️'} ${escapeHtml(item.name)} (${escapeHtml(formatFileSize(item.size))})</span>
+            <span class="queue-name" title="${escapeHtml(item.name)}">${isVideo ? '🎬' : item.file.type.startsWith('audio/') ? '🎙️' : '🖼️'} ${escapeHtml(item.name)} (${escapeHtml(formatFileSize(item.size))})</span>
             <span class="queue-status ${statusClass}">${escapeHtml(statusText)}</span>
             <div class="queue-actions">
               ${item.status === 'processing' || item.status === 'pending' ? `
@@ -236,6 +241,33 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
     });
   }
 
+  async function adjust(meta) {
+    if (state.compressingMediaId) return;
+    state.compressingMediaId = meta.id;
+    try {
+      const source = state.editorPendingRecords.get(meta.id) || await (state.readOriginal || getMediaRecord)(meta.id);
+      if (!source?.blob) throw new Error('找不到原图');
+      const file = await editPhoto(showDialog,source);
+      if (!file) return;
+      const record = await prepareMediaFromFile(file);
+      if (!state.editorMedia.includes(meta)) return;
+      if (state.editorPendingRecords.delete(meta.id)) revokeMediaObjectUrl(meta.id);
+      state.editorPendingRecords.set(record.id,record);
+      const {id,name,size,mimeType} = record;
+      Object.assign(meta,{id,name,size,mimeType,isNew:true,compressed:size<source.size});
+      drafts.changed();
+    } catch (err) { showToast('照片未调整：'+err.message,'warning'); }
+    finally { state.compressingMediaId=null; renderEditorMedia(); }
+  }
+
+  function move(from,to) {
+    const list = state.editorMedia;
+    if (from===to || from<0 || to<0 || to>=list.length || !list[from]) return;
+    list.splice(to,0,list.splice(from,1)[0]);
+    drafts.changed();
+    renderEditorMedia();
+  }
+
   function renderEditorMedia() {
     const container = document.getElementById('uploadedFilesContainer');
     if (!container) return;
@@ -249,19 +281,25 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
       const isCompressing = state.compressingMediaId === m.id;
       return `
         <div class="uploaded-card" data-media-card="${escapeHtml(m.id)}">
-          <div class="uploaded-preview" data-editor-preview="${idx}" title="点击预览 ${escapeHtml(m.name)}">
-            ${m.type === 'video' ? `
-              <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}" hidden>
+          <div class="uploaded-preview" draggable="true" role="button" tabindex="0" aria-label="预览 ${escapeHtml(m.name)}" data-editor-preview="${idx}" title="点击预览 ${escapeHtml(m.name)}">
+            ${m.type === 'audio' ? `<span>🎙️ 试听<br>${escapeHtml(m.duration ? formatDuration(m.duration) : '')}</span>` : m.type === 'video' ? `
+              <img draggable="false" data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}" hidden>
               <span class="thumb-video-placeholder" data-fallback-id="${escapeHtml(m.id)}">🎬</span>
               <span class="video-badge">
                 <span>▶</span>
                 <span>${escapeHtml(m.duration ? formatDuration(m.duration) : '视频')}</span>
               </span>
             ` : `
-              <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}">
+              <img draggable="false" data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name)}">
             `}
           </div>
           <button type="button" class="uploaded-remove" data-remove-media="${idx}" aria-label="移除媒体">×</button>
+          ${m.type==='image' ? `<input class="photo-note" aria-label="第 ${idx+1} 张照片说明" placeholder="写下照片说明" value="${escapeHtml(m.caption || '')}">` : ''}
+          <div class="edit-line photo-actions">
+            <button data-move="-1" aria-label="向前移动" ${idx===0?'disabled':''}>←</button>
+            ${m.type==='image'?'<button data-edit-photo>调整</button>':''}
+            <button data-move="1" aria-label="向后移动" ${idx===state.editorMedia.length-1?'disabled':''}>→</button>
+          </div>
           <div class="uploaded-meta">
             <span class="uploaded-size">${escapeHtml(formatFileSize(m.size))}${m.compressed ? ' · 已压' : ''}</span>
             ${m.type === 'video' ? `
@@ -274,10 +312,37 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
       `;
     }).join('');
 
+    let dragged;
+    container.querySelectorAll('[data-media-card]').forEach((card,i)=>{
+      const meta = state.editorMedia[i];
+      const note=card.querySelector('.photo-note');
+      if (note) note.oninput=()=>{ meta.caption=note.value; drafts.changed(); };
+      const edit=card.querySelector('[data-edit-photo]');
+      if (edit) edit.onclick=()=>adjust(meta);
+      card.querySelectorAll('[data-move]').forEach(b=>b.onclick=()=>move(i,i+Number(b.dataset.move)));
+      card.ondragstart=e=>{
+        if (!e.target.closest('.uploaded-preview')) return;
+        dragged=i;
+        e.dataTransfer.effectAllowed='move';
+        e.dataTransfer.setData('text/plain',String(i+1));
+      };
+      card.ondragend=()=>{dragged=undefined;};
+      card.ondragover=e=>{ if (dragged!=null) e.preventDefault(); };
+      card.ondrop=e=>{
+        if (dragged==null) return;
+        e.preventDefault();
+        move(dragged,i);
+      };
+    });
+
     container.querySelectorAll('[data-remove-media]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const idx = Number(btn.dataset.removeMedia);
+        const target=state.editorMedia[Number(btn.dataset.removeMedia)];
+        if (!await showDialog({title:'移除这个附件？',message:target.caption || target.name,
+          buttons:[{label:'取消'},{label:'移除',value:true,variant:'btn-danger'}]})) return;
+        const idx = state.editorMedia.indexOf(target);
+        if (idx<0) return;
         const removed = state.editorMedia.splice(idx, 1)[0];
         if (!removed) return;
         if (state.editorPendingRecords.has(removed.id)) {
@@ -290,6 +355,12 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
     });
 
     container.querySelectorAll('[data-editor-preview]').forEach((el) => {
+      el.onkeydown=e=>{
+        if (e.key==='Enter' || e.key===' ') {
+          e.preventDefault();
+          el.click();
+        }
+      };
       el.addEventListener('click', () => {
         const idx = Number(el.dataset.editorPreview) || 0;
         openLightbox(state.editorMedia, idx);
@@ -311,7 +382,7 @@ export function createEditorMedia({ state, drafts, showToast, showDialog, openLi
     const meta = state.editorMedia.find((m) => m.id === mediaId);
     if (!meta) return;
 
-    const sourceRecord = state.editorPendingRecords.get(mediaId) || await getMediaRecord(mediaId);
+    const sourceRecord = state.editorPendingRecords.get(mediaId) || await (state.readOriginal || getMediaRecord)(mediaId);
     if (!sourceRecord || !sourceRecord.blob) {
       showToast('未找到原视频数据', 'error');
       return;

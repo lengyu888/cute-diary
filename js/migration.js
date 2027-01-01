@@ -20,10 +20,11 @@ function fields(row) {
   return { ...textFields(row), ...entryFields(row), date: row.date, mood: row.mood, weather: row.weather };
 }
 function reference(m) {
-  check(typeof m?.id === 'string' && m.id && ['image','video'].includes(m.type));
+  check(typeof m?.id === 'string' && m.id && ['image','video','audio'].includes(m.type));
   check(Number.isFinite(m.size) && m.size > 0 && typeof m.name === 'string');
   return {
     id: m.id, name: m.name, type: m.type, size: m.size, mimeType: String(m.mimeType || ''),
+    ...(typeof m.caption==='string' && m.caption ? {caption:m.caption} : {}),
     duration: Number.isFinite(m.duration) ? m.duration : null
   };
 }
@@ -34,7 +35,11 @@ export function preferences(raw) {
     [1,5,15,30,60].includes(raw.idleMinutes) && [0,7,14,30].includes(raw.reminderDays) &&
     [0,3,5,10,20].includes(raw.historyLimit) && typeof raw.autoCompressVideo === 'boolean');
   const { theme, sortOrder, idleMinutes, autoCompressVideo, reminderDays, historyLimit } = raw;
-  return { theme, sortOrder, idleMinutes, autoCompressVideo, reminderDays, historyLimit };
+  const prefs={ theme, sortOrder, idleMinutes, autoCompressVideo, reminderDays, historyLimit };
+  for (const name of ['hidePrompts','hideRandom']) {
+    if (typeof raw[name]==='boolean') prefs[name]=raw[name];
+  }
+  return prefs;
 }
 
 export async function* migrationEntries(scope) {
@@ -115,7 +120,13 @@ export async function parseMigration(files, raw, parsed) {
       original = same ? { ...live } : { id: old.id, ...fields(old), media: old.media.map(reference) };
       delete original.history;
     }
-    return { id: d.id, time: d.time, stamp: generateId('stamp'), original, fields: fields(d.fields),
+    const draft = fields(d.fields);
+    if (d.fields.quick===true) draft.quick = true;
+    const p = d.fields.position;
+    if (p && [p.start,p.end,p.top].every(n=>Number.isFinite(n) && n>=0)) {
+      draft.position = {start:p.start,end:p.end,top:p.top};
+    }
+    return { id: d.id, time: d.time, stamp: generateId('stamp'), original, fields: draft,
       records, media, tagInput: String(d.tagInput || '') };
   }) ?? null;
   parsed.diaries = active;

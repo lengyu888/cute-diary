@@ -32,10 +32,11 @@ function decode(url, kind) {
 
 function mediaMeta(item, source) {
   const type = item.type ?? source?.type;
-  check(type === 'image' || type === 'video', '媒体类型无效');
+  check(['image','video','audio'].includes(type), '媒体类型无效');
   check(!source || type === source.type, '同一媒体的类型不一致');
   return {
     id: validId(item.id), type,
+    ...(typeof item.caption==='string' && item.caption ? {caption:item.caption} : {}),
     name: String(item.name || source?.name || '媒体文件'),
     size: source?.size ?? item.size ?? 0,
     mimeType: String(item.mimeType || source?.mimeType || ''),
@@ -59,7 +60,7 @@ export function parseBackupData(rawJson, archiveFiles = null) {
   function addRecord(item) {
     const id = validId(item?.id);
     check(!records.has(id), '媒体 ID 重复');
-    const type = item.type || (item.dataUrl?.startsWith('data:video/') ? 'video' : 'image');
+    const type = item.type || (item.dataUrl?.startsWith('data:video/') ? 'video' : item.dataUrl?.startsWith('data:audio/') ? 'audio' : 'image');
     const blob = archiveFiles ? archiveFiles.get(item.path) : decode(item.dataUrl, type);
     check(blob?.size && (blob.type.startsWith(type + '/') || blob.type === 'application/octet-stream'), '附件内容无效');
     check(!item.size || item.size === blob.size, '媒体大小与备份记录不一致');

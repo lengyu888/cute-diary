@@ -3,6 +3,7 @@ import { bookId, diaryTime } from './catalog.js';
 import { nextPrompt } from './prompts.js';
 import { pickTemplate } from './template-picker.js';
 import { pickEmoji } from './emoji-picker.js';
+import { displayPreferences, saveDisplayPreferences } from './writer-prefs.js';
 
 const el = id => document.getElementById(id);
 const segments = typeof Intl.Segmenter==='function' ? new Intl.Segmenter('zh') : null;
@@ -100,6 +101,7 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
     if (!text.isConnected) return;
     const firstQuestion = questions && !text.value;
     const pos = text.selectionEnd;
+    text.dispatchEvent(new Event('beforeinput'));
     text.setRangeText(value,pos,pos,'end');
     text.dispatchEvent(new Event('input',{bubbles:true}));
     if (firstQuestion) {
@@ -140,6 +142,14 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
   function suggest() {
     promptText.textContent = nextPrompt(draft.mood,promptText.textContent);
   }
+  let quiet = !!displayPreferences().hidePrompts;
+  const auto = el('autoPrompt');
+  auto.checked = !quiet;
+  auto.onchange = () => {
+    quiet = !auto.checked;
+    saveDisplayPreferences({hidePrompts:quiet});
+    displayHint(!quiet);
+  };
   function displayHint(open) {
     hint.hidden = !open;
     el('showPrompt').hidden = open;
@@ -154,12 +164,13 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
     focusText();
   };
   el('clearStarter').onclick = () => {
+    text.dispatchEvent(new Event('beforeinput'));
     text.value = '';
     text.dispatchEvent(new Event('input',{bubbles:true}));
-    displayHint(true);
+    displayHint(!quiet);
     focusText();
   };
-  displayHint(!text.value);
+  displayHint(!text.value && !quiet && !draft.quick);
   const count = () => { el('charCounter').textContent = characterCount(text.value)+' 字'; };
   count();
   text.addEventListener('input',()=>{
@@ -187,11 +198,29 @@ export function attachWriting({ draft, books, show, workspace, saveWorkspace, ch
 
 export function trackKeyboard() {
   const viewport = window.visualViewport;
+  let frame;
   const update = () => {
     const inset = viewport ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop) : 0;
+    document.documentElement.style.setProperty('--view-height', Math.round(viewport?.height || innerHeight)+'px');
+    document.documentElement.style.setProperty('--view-top', Math.round(viewport?.offsetTop || 0)+'px');
     document.documentElement.style.setProperty('--keyboard-gap', Math.round(inset) + 'px');
   };
-  viewport?.addEventListener('resize',update);
+  function revealInput() {
+    update();
+    if (!viewport || viewport.scale!==1 || innerWidth>=1024 || innerHeight-viewport.height<100) return;
+    cancelAnimationFrame(frame);
+    frame=requestAnimationFrame(()=>{
+      const input=document.activeElement;
+      if (!input?.matches('#editorPage input, #diaryContent, #findBar input') || document.querySelector('.modal.active')) return;
+      const rect=input.getBoundingClientRect();
+      const top=viewport.offsetTop+10;
+      const bottom=viewport.offsetTop+viewport.height-70;
+      if (rect.top<top) window.scrollBy(0,rect.top-top);
+      else if (rect.bottom>bottom) window.scrollBy(0,Math.min(rect.top-top,rect.bottom-bottom));
+    });
+  }
+  viewport?.addEventListener('resize',revealInput);
+  document.addEventListener('focusin',revealInput);
   viewport?.addEventListener('scroll',update);
   update();
 }

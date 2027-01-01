@@ -1,12 +1,13 @@
 // 修改应用资源时递增版本号。每个 Pages 子目录只管理自己的缓存。
 const PREFIX = 'cute-diary:' + self.registration.scope + ':';
-const CACHE_NAME = PREFIX + 'v4.1.0';
+const CACHE_NAME = PREFIX + 'v4.3.0';
 const ASSETS = new Set([
   './', './index.html', './styles.css', './manifest.json', './icons/icon.svg',
   './js/catalog.js', './js/writing.js', './js/search.js', './js/shelf.js',
   './js/prompts.js', './js/emoji.js', './js/writer-prefs.js', './js/template-picker.js', './js/emoji-picker.js',
   './js/publish.js', './js/volumes.js', './js/secure-sync.js',
   './js/recovery.js', './js/compare.js', './js/migration.js',
+  './js/edit-tools.js', './js/editor-session.js', './js/gestures.js', './js/review.js', './js/voice.js', './js/photos.js',
   './js/editor-media.js', './js/timeline.js', './js/jobs.js',
   './js/vault.js', './js/zip.js', './js/archive.js', './js/notebook.js', './js/drafts.js',
   './js/constants.js', './js/storage.js', './js/backup.js', './js/media.js', './js/app.js'

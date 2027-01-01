@@ -5,6 +5,7 @@ import { parseBackupData } from './backup.js';
 import { readZip, writeZip } from './zip.js';
 import { randomBytes, deriveKey, seal, unseal } from './vault.js';
 
+const folder = type => type==='audio' ? 'audio' : type==='video' ? 'videos' : 'images';
 const MAGIC = 'CDRY0003';
 const CHUNK = 1024 * 1024;
 const json = data => new Blob([JSON.stringify(data)], { type: 'application/json' });
@@ -21,7 +22,7 @@ async function* entries(snapshot, partial, progress) {
   for await (const file of snapshot.attachments({ skipDamaged: partial })) {
     const { blob, thumbBlob, ...meta } = file;
     const index = media.length;
-    const path = (file.type === 'video' ? 'videos/' : 'images/') + index + extension(blob);
+    const path = folder(file.type) + '/' + index + extension(blob);
     const thumbPath = thumbBlob ? 'thumbnails/' + index + extension(thumbBlob) : null;
     yield [path, blob];
     if (thumbBlob) yield [thumbPath, thumbBlob];
@@ -131,7 +132,7 @@ export async function readBackup(file, requestPassword) {
     media.set(path, blob.slice(0, blob.size, type));
   }
   for (const rec of manifest.media) {
-    attach(rec.path, rec.blobType || rec.mimeType || 'application/octet-stream', rec.type === 'video' ? 'videos' : 'images');
+    attach(rec.path, rec.blobType || rec.mimeType || 'application/octet-stream', folder(rec.type));
     if (rec.thumbPath) attach(rec.thumbPath, rec.thumbType || 'image/webp', 'thumbnails');
   }
   const parsed = parseBackupData({ diaries, books:manifest.books, media: manifest.media, incomplete: manifest.incomplete }, media);

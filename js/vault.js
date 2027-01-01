@@ -107,7 +107,7 @@ export async function decodeRecord(key, store, row, preview = false) {
     for (const name of ['thumbBlob', 'blob']) {
       if (rec[name] == null) continue;
       const i = rec[name];
-      if (preview && name === 'blob' && (rec.thumbBlob || rec.type === 'video')) {
+      if (preview && name === 'blob' && (rec.thumbBlob || rec.type !== 'image')) {
         delete rec.blob;
         continue;
       }

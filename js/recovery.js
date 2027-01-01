@@ -1,7 +1,8 @@
 import { escapeHtml as esc, formatDate, formatTime } from './constants.js';
 import { diaryTime } from './catalog.js';
-import { compareLibrary } from './compare.js';
-import { getLibrary, getMediaRecord, getDrafts, getSavedBackupHandle, getMeta, applyImportedData } from './storage.js';
+import { compareLibrary, sameBlob } from './compare.js';
+import { getLibrary, getMediaRecord, getDrafts, getSavedBackupHandle, getMeta, applyImportedData, backupKey, summaryOf } from './storage.js';
+import { encodeRecord, decodeRecord } from './vault.js';
 
 const when = date => formatDate(date) + ' ' + formatTime(date);
 const labels = { added: '新增', same: '相同', conflict: '有差异', copied: '已留副本' };
@@ -154,6 +155,52 @@ export async function verifyBackup(data) {
   const library = await getLibrary();
   const plan = await compareLibrary(data, library, getMediaRecord);
   return { ...plan, revision: library.revision };
+}
+
+// 只在内存中按当前库的编码方式试写、克隆和读回，不触碰本机数据或备份状态。
+export async function trialRestore(data) {
+  const key=backupKey()?.key || null;
+  const pack=data.migration;
+  const files=new Map();
+  async function roundTrip(store,value) {
+    const encoded=await encodeRecord(key,store,value);
+    if (store==='drafts') encoded.stamp=value.stamp;
+    const read=await decodeRecord(key,store,structuredClone(encoded));
+    if (read.id!==value.id) throw new Error('读回的记录不一致');
+    return read;
+  }
+  async function checkFile(before,after) {
+    if (!after?.blob?.size || before.type!==after.type || before.size!==after.blob.size ||
+        !await sameBlob(before.blob,after.blob) || !await sameBlob(before.thumbBlob,after.thumbBlob)) {
+      throw new Error('附件读回校验失败');
+    }
+  }
+  for (const file of data.mediaRecords) {
+    const restored=await roundTrip('media',file);
+    await checkFile(file,restored);
+    files.set(restored.id,restored.type);
+  }
+  const ids=new Set();
+  for (const row of [...data.diaries,...(pack?.trash || [])]) {
+    const restored=await roundTrip('diaries',row);
+    const summary=await roundTrip('summaries',summaryOf(restored));
+    if (ids.has(row.id) || restored.content!==row.content || summary.preview!==row.content.slice(0,140) ||
+        restored.media.some(m=>files.get(m.id)!==m.type)) throw new Error('日记有重复、正文或附件不完整');
+    ids.add(row.id);
+  }
+  for (const draft of pack?.drafts || []) {
+    const result=await roundTrip('drafts',draft);
+    const own=new Map(result.records.map(m=>[m.id,m]));
+    if (result.fields.content!==draft.fields.content ||
+        result.media.some(m=>(own.get(m.id)?.type || files.get(m.id))!==m.type)) throw new Error('草稿或其附件不完整');
+    for (const file of draft.records) await checkFile(file,own.get(file.id));
+  }
+  const workspace=await roundTrip('workspace',{id:'workspace',books:data.books,templates:pack?.templates,writer:pack?.writer});
+  const scope=data.volume ? '缺少分卷，仅检查了选中的部分。' : data.light || data.incomplete ?
+    '轻量或不完整备份，缺少的附件无法恢复。' : data.singleBook ? '单本试恢复通过。' : '内存试恢复通过。';
+  return scope+'可读取 '+data.diaries.length+' 篇日记、'+files.size+' 个附件'+
+    (pack ? '、'+(pack.drafts?.length || 0)+' 篇草稿、'+pack.trash.length+' 篇回收站日记、'+
+      (workspace.templates?.length || 0)+' 份自定义模板' : '')+'。本机数据未改动。';
 }
 
 export async function reviewImport(data, name, ui) {

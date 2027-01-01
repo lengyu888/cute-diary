@@ -1447,6 +1447,11 @@ textarea.form-input {
 
 .lightbox-caption {
   position: absolute;
+  width: max-content;
+  max-width: 90vw;
+  max-height: 18dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
   bottom: 18px;
   left: 50%;
   transform: translateX(-50%);
@@ -1840,6 +1845,7 @@ textarea.form-input {
   .page-label {
     position: relative;
     display: flex;
+    white-space: nowrap;
     align-items: center;
     margin-right: auto;
     padding-left: 34px;
@@ -2622,15 +2628,6 @@ textarea.form-input {
   #templateList { max-height:108px; }
   #templatePreview { height:5.7em; }
 }
-@media (max-width:1023px) {
-  #confirmModal:has(.emoji-picker,.template-picker,#templateBody) {
-    padding-bottom:calc(10px + var(--keyboard-gap,0px));
-  }
-  #confirmModal:has(.emoji-picker,.template-picker,#templateBody) .dialog-card {
-    max-height:min(94dvh, calc(100vh - var(--keyboard-gap,0px) - 30px));
-    scroll-padding-block:66px;
-  }
-}
 #mobileSave { display:none; }
 .writing-focus #timelinePage, .writing-focus .spiral-spine,.writing-focus .notebook-page::before,
 .writing-focus .form-group:has(#moodSelector),.writing-focus .form-group:has(#weatherSelector),
@@ -2690,6 +2687,154 @@ textarea.form-input {
   .studio-fields input[type=date] { width:100%; padding:6px 0; font-size:.78rem; }
 }
 @media (max-width:360px) { .studio-pair { grid-template-columns:1fr; } }
+
+/* 书写工具和随手记共用同一张纸，展开时保留输入和选区。 */
+.edit-line,.reading-line,#draftRescue,#quickBar {
+  display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px;
+  color:var(--ink-soft); font: .8rem/1.6 var(--font-sans);
+}
+.edit-line button,#draftRescue button {
+  background:transparent; color:var(--strawberry-deep); font:inherit; font-weight:600;
+  border:0; border-radius:5px; cursor:pointer; min-height:32px; padding:2px 3px;
+}
+.edit-line button:disabled { opacity:.5; cursor:default; }
+.edit-line button:enabled:hover,#draftRescue button:hover,.edit-line button[aria-expanded=true] { background:var(--blush-soft); }
+#readTime { margin-left:auto; font-size:.75rem; }
+#editTools { margin:3px 0 8px; border-top:1px dashed var(--border-dashed); }
+#findBar,#continueToday,#draftRescue,#drawResult:not(:empty) {
+  background:var(--paper-warm); border-radius:10px; padding:8px 12px; margin-block:6px 12px;
+}
+#continueToday select,.date-pair select {
+  width:100%; padding:6px; border:1px solid var(--border-ink); background:var(--paper);
+  color:var(--ink); font:inherit; font-size:.85rem; border-radius:6px;
+}
+#findBar input { padding:7px; min-width:0; }
+#hits { font-variant-numeric:tabular-nums; }
+#promptPreference { display:flex; gap:6px; align-items:center; margin:6px 0; font-size:.78rem; color:var(--ink-soft); }
+#quickBar,.reading-line { justify-content:space-between; gap:4px; }
+#quickBar small { font-size:.83rem; }
+#editorPage:not(.quick-page) #quickBar,.quick-page :is(#writingTools,#promptPreference,#lookUp,#showPrompt,
+  #writerTemplate,#writingPrompt,.form-group:has(#moodSelector),.form-group:has(#weatherSelector),
+  .form-group:has(#diaryDate),.toggle-chip,.upload-hint,.file-upload-area .icon,.form-group:has(#diaryTitle) label,
+  #toggleFind,#textStart,#textEnd) { display:none; }
+.quick-page .form-grid-2 { grid-template-columns:1fr; }
+.quick-page #diaryContent { min-height:8em; height:8em; }
+.quick-page .file-upload-area { padding:15px; }
+.quick-page .form-group { margin-bottom:10px; }
+#readProgress { display:block; position:sticky; top:1px; z-index:2; width:100%; height:4px; accent-color:var(--strawberry-deep); }
+.reading-line { margin:-8px 0 10px; }
+#memoryOptOut { font-size:inherit; }
+#mergeBox summary,.mood-report summary { cursor:pointer; color:var(--strawberry-deep); padding-block:8px; }
+#mergedText { min-height:9em; }
+.draft-compare h4,.photo-caption,.voice-note,.mood-report,#reviewStats,#drawResult { overflow-wrap:anywhere; }
+.draft-compare p,.date-pair p { white-space:pre-wrap; max-height:34dvh; overflow:auto; }
+.date-pair select { margin:10px 0; }
+#modalContent:has(img) { width:90vw; height:82dvh; overflow:hidden; }
+#mediaModal :is(.lightbox-nav,.lightbox-close,.lightbox-caption) { z-index:1; }
+#modalContent img { touch-action:none; transform-origin:center; cursor:zoom-in; }
+#modalContent img[data-zoomed] { cursor:zoom-out; }
+#voicePanel audio,.voice-note audio { width:100%; max-width:100%; display:block; margin-top:8px; }
+.voice-note { grid-column:1/-1; font-size:.86rem; padding:12px; background:var(--blush-soft); border-radius:9px; }
+.photo-caption { padding:9px; font-size:.85rem; line-height:1.6; }
+.photo-note { width:100%; border:0; border-bottom:1px dashed var(--border-dashed); padding:6px 0; background:transparent; color:var(--ink); font:inherit; font-size:.8rem; }
+.uploaded-card { min-width:0; }
+.uploaded-preview[draggable] { cursor:grab; }
+.photo-actions { justify-content:space-between; gap:0; }
+.photo-actions button { min-width:26px; }
+#photoPreview { object-fit:contain; max-width:100%; height:32dvh; justify-self:center; }
+#photoQuality { flex:1; }
+#voicePanel .edit-line button { padding:6px 14px; background:var(--blush-soft); }
+#voicePanel strong { font-variant-numeric:tabular-nums; }
+
+/* 回顾的色阶跟随每本手账的纸张和墨色。 */
+.review-index {
+  position:sticky; top:0; z-index:2; display:flex; align-items:center; justify-content:space-between;
+  gap:2px; padding:4px 0; margin-top:-6px; border-bottom:1px dashed var(--border-dashed); background:var(--paper);
+}
+.review-index button,.heat-month,.months button {
+  background:transparent; color:var(--ink); font:inherit; cursor:pointer; border:none; border-radius:7px;
+}
+.review-index button { padding:9px 6px; font-size:.84rem; }
+.heat-month { padding:6px 9px; font-weight:700; }
+.months button { padding:3px 0; width:100%; font-size:inherit; color:inherit; }
+.months div { flex:1; }
+.review-index button:hover,.heat-month:hover,.months button:hover,.months button[aria-pressed=true] {
+  background:var(--blush-soft); color:var(--strawberry-deep);
+}
+:is(#randomMemory,#pastToday,#heatHeading) { scroll-margin-top:53px; }
+.review-totals { display:grid; grid-template-columns:repeat(3,1fr); gap:10px;
+  margin:12px 0; padding:14px 0; border-block:1px dashed var(--border-dashed); }
+.review-totals span { display:grid; font-size:.78rem; text-align:center; color:var(--ink-soft); }
+.review-totals strong { color:var(--ink); font: bold 1.35rem/1.5 Georgia,serif; }
+#reviewTitle { margin-right:auto; }
+#reviewStats .memory,#pastToday .memory,#drawResult .memory { padding:6px 0; font:inherit; }
+#randomMemory,#pastToday { border-top:1px dashed var(--border-dashed); margin:15px 0; }
+#drawPanel select { min-width:0; max-width:100%; flex:1 1 96px; }
+#drawPanel .btn { flex:1 0 auto; }
+.heat-year { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px 14px; margin-bottom:20px; }
+.heat-year section { text-align:center; font-size:.82rem; }
+.heat-days { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:2px; margin-top:5px; }
+.heat-days :is(button,i,small) { display:grid; place-items:center; min-width:0; aspect-ratio:1;
+  padding:0; font: .65rem/1 var(--font-sans); color:var(--ink-soft); }
+.heat-days i { opacity:.65; }
+.heat-days button {
+  border:0; cursor:pointer; color:var(--ink); border-radius:4px;
+  background:var(--blush); background:color-mix(in srgb,var(--strawberry-deep) var(--strength,23%),var(--paper));
+}
+.heat-days [data-level="2"] { --strength:43%; }
+.heat-days [data-level="3"] { --strength:65%; color:var(--ink); }
+.heat-days [data-level="4"] { --strength:100%; background:color-mix(in srgb,var(--strawberry-deep) 68%,var(--ink)); color:var(--paper); }
+.heat-days button:hover { outline:2px solid var(--strawberry-deep); }
+.heat-year.single-month { grid-template-columns:1fr; max-width:350px; margin-inline:auto; }
+.single-month .heat-days :is(button,i,small) { font-size:.9rem; }
+@media (min-width:1024px) and (max-width:1199px) {
+  .header-actions { gap:6px; }
+  .header-actions :is(#settingsBtn,#openBackupBtn) { padding-inline:9px; }
+  .header-actions :is(#settingsBtn,#openBackupBtn) .btn-label-desktop { display:none; }
+}
+@media (max-width:1023px) {
+  #confirmModal:has(.emoji-picker,.template-picker,#templateBody) {
+    top:var(--view-top,0px); bottom:auto; height:var(--view-height,100dvh); padding-block:8px;
+  }
+  #confirmModal:has(.emoji-picker,.template-picker,#templateBody) .dialog-card {
+    max-height:calc(var(--view-height,100dvh) - 16px); scroll-padding-block:66px;
+  }
+  #diaryContent:focus {
+    scroll-margin-top:16px; scroll-margin-bottom:calc(var(--keyboard-gap,0px) + 70px);
+    max-height:max(105px,calc(var(--view-height,100dvh) - 95px));
+  }
+  #editorPage:not(.quick-page) #diaryContent:focus {
+    min-height:clamp(105px,calc(var(--view-height,100dvh) - 95px),224px);
+  }
+  #editorPage:focus-within { padding-bottom:var(--keyboard-gap,0px); }
+  .quick-page .form-actions { display:none; }
+  .uploaded-remove { width:32px; height:32px; }
+  .edit-line button { min-height:36px; }
+}
+@media (max-width:620px) {
+  .heat-year { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 8px; }
+  .header-actions #quickNote { padding-inline:0; width:34px; height:34px; }
+  .edit-line { gap:2px 6px; }
+  .edit-line button { padding-inline:2px; }
+  #readTime { font-size:.72rem; }
+  .photo-note,#findBar input { font-size:16px; }
+}
+@media (max-width:410px) {
+  .brand-stats { display:none; }
+  .brand-text h1 { font-size:.94rem; }
+  #readTime { margin-left:0; }
+  .heat-days { gap:1px; }
+  .review-index button { font-size:.77rem; padding:9px 2px; }
+  .heat-days :is(button,i,small) { font-size:.59rem; }
+}
+@media (max-width:365px) {
+  .heat-year { grid-template-columns:1fr; }
+  .heat-days :is(button,i,small) { font-size:.8rem; }
+  .header-actions #headerNewBtn span:first-child { display:none; }
+  .brand-text h1 { max-width:25vw; }
+  .header-actions #quickNote { width:30px; }
+  .review-index button { font-size:.72rem; }
+}
 
 /* 打印层只挂载用户确认过的手账内容。 */
 #printBook { display:block; z-index:1300; overflow:auto; background:#332922bd; padding:0; overscroll-behavior:contain; }

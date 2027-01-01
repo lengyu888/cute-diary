@@ -9,7 +9,7 @@ export function accepts(d, filter) {
 }
 
 export function filterNote(f) {
-  return [f.from && f.from + ' 起', f.to && '截至 ' + f.to, f.media === 'image' ? '含照片' : f.media ? '含视频' : '',
+  return [f.from && f.from + ' 起', f.to && '截至 ' + f.to, f.media === 'image' ? '含照片' : f.media === 'audio' ? '含录音' : f.media ? '含视频' : '',
     ...(f.tags || []).map(t=>'#'+t)].filter(Boolean).join(' · ');
 }
 
@@ -24,7 +24,7 @@ export async function pickFilters(show, state, rows) {
         <div class="studio-pair"><label>开始日期<input type="date" id="filterFrom" value="${esc(f.from)}"></label>
         <label>结束日期<input type="date" id="filterTo" value="${esc(f.to)}"></label></div>
         <div class="studio-pair"><label>附件<select id="filterMedia"><option value="">全部附件</option>
-        <option value="image">含照片</option><option value="video">含视频</option></select></label>
+        <option value="image">含照片</option><option value="video">含视频</option><option value="audio">含录音</option></select></label>
         <label>心情<select id="filterMood"><option value="">全部心情</option>${MOODS.map(m=>`<option value="${m.emoji}">${m.emoji} ${m.label}</option>`).join('')}</select></label></div>
         <label class="studio-check"><input id="filterFavorites" type="checkbox" ${state.collection==='favorite'?'checked':''}> 只看收藏</label>
         <p>同时包含以下标签</p><div class="tag-options">${tags.map((t,i)=>`<label><input type="checkbox" value="${i}" ${f.tags?.includes(t)?'checked':''}> ${esc(t)}</label>`).join('') || '本册还没有标签'}</div>

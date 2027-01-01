@@ -35,6 +35,7 @@ const cases = {
   ...require('./v32.cjs')(write),
   ...require('./v40.cjs')(write),
   ...require('./v41.cjs')(write),
+  ...require('./v43.cjs')(write),
   async damagedMedia(page) {
     await write(page,'with photo',true);
     const result = await page.evaluate(async () => {
@@ -318,8 +319,14 @@ const cases = {
         const [media] = data.mediaRecords;
         out.push([data.diaries[0].pinned,data.diaries[0].favorite,media.blob.size,await media.thumbBlob.text()]);
       }
-      for (const bad of [plain.slice(0,-1),new Blob([plain.slice(0,50),'0',plain.slice(51)]),sealed.slice(0,-1),
-        new Blob([sealed.slice(0,150),'1',sealed.slice(151)]),sealed]) {
+      // 加密文件内容每次不同，用固定字符可能恰好写回原值。
+      async function damaged(file, offset) {
+        const byte=new Uint8Array(await file.slice(offset,offset+1).arrayBuffer());
+        byte[0] ^= 1;
+        return new Blob([file.slice(0,offset),byte,file.slice(offset+1)]);
+      }
+      for (const bad of [plain.slice(0,-1),await damaged(plain,50),sealed.slice(0,-1),
+        await damaged(sealed,150),sealed]) {
         try { await archive.readBackup(bad, () => bad===sealed ? 'wrong' : 'long password'); out.push(false); }
         catch { out.push(true); }
       }
@@ -816,12 +823,13 @@ const cases = {
 (async () => {
   await new Promise(ok => host.listen(0, '127.0.0.1', ok));
   const url = 'http://127.0.0.1:' + host.address().port + '/cute-diary/';
-  const browser = await chromium.launch({ channel: process.env.PW_CHANNEL, chromiumSandbox: true });
+  const browser = await chromium.launch({ channel: process.env.PW_CHANNEL, chromiumSandbox: true,
+    args:['--use-fake-device-for-media-stream'] });
   try {
     for (const [name, run] of Object.entries(cases)) {
       if (process.argv.length > 2 && !process.argv.slice(2).includes(name)) continue;
       const ctx = await browser.newContext(name === 'localDates' ? { timezoneId: 'Asia/Shanghai' } : {});
-      ctx.setDefaultTimeout(name === 'large32' ? 25000 : /4[01]$/.test(name) ? 12000 : 6500);
+      ctx.setDefaultTimeout(name === 'large32' ? 25000 : /4[013]$/.test(name) ? 12000 : 6500);
       const errors = [];
       ctx.on('weberror', e => errors.push(e.error().message));
       try {

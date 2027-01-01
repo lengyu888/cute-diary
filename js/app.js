@@ -15,7 +15,7 @@ import {
 import {
   buildBackupPayload,
   changeDiary,
-  checkMediaIntegrity,
+  checkMediaIntegrity, inspectLibrary, captureMedia,
   getTimeline, getDiary, summaryOf, searchRows, setHistoryLimit,
   getMeta,
   getSavedBackupHandle,
@@ -39,6 +39,11 @@ import { encryptedSync } from './secure-sync.js';
 import { latestWriting, saveWorkspace } from './storage.js';
 import { bookId, catalog, diaryTime } from './catalog.js';
 import { attachWriting, trackKeyboard } from './writing.js';
+import { displayPreferences, saveDisplayPreferences } from './writer-prefs.js';
+import { attachEditTools, readingProgress } from './edit-tools.js';
+import { offerContinuation, independentAttachments, resolveConflict } from './editor-session.js';
+import { swipe, zoomImage } from './gestures.js';
+import { recordVoice } from './voice.js';
 import { startingTemplate } from './template-picker.js';
 import { accepts, filterNote, pickFilters, snippet, chooseDay } from './search.js';
 import { renderShelf, renderAlbum } from './shelf.js';
@@ -47,8 +52,9 @@ import { createEditorMedia } from './editor-media.js';
 import { mountTimeline } from './timeline.js';
 import { createJobs, fileJobs } from './jobs.js';
 import { createDraftSession, updateDraftNotice } from './drafts.js';
-import { reviewImport, verifyBackup, historyDialog } from './recovery.js';
-import { selectTheme, renderThemes, renderReview, anniversary, askPassword } from './notebook.js';
+import { reviewImport, verifyBackup, trialRestore, historyDialog } from './recovery.js';
+import { renderReview, anniversary } from './review.js';
+import { selectTheme, renderThemes, askPassword } from './notebook.js';
 import { exportArchive, readBackup } from './archive.js';
 
 // ==================== 全局状态 ====================
@@ -81,6 +87,7 @@ const state = {
   editorMedia: [], // { id, type, name, size, mimeType, duration, isNew, compressed }
   editorPendingRecords: new Map(), // id -> mediaRecord（尚未保存进 DB 的新媒体）
   editorOriginal: null,
+  readOriginal: null,
   saving: false,
   editorDirty: false,
 
@@ -114,10 +121,10 @@ function showToast(message, type = 'info', duration = 3200) {
   }, duration);
 }
 
-function showDialog({ title = '提示', message = '', buttons = [], mount }) {
+function showDialog({ title = '提示', message = '', buttons = [], mount, beforeClose }) {
   return new Promise((resolve) => {
     if (activeDialogResolver) {
-      activeDialogResolver(null);
+      activeDialogResolver(null,true);
       activeDialogResolver = null;
     }
     const modal = document.getElementById('confirmModal');
@@ -133,7 +140,8 @@ function showDialog({ title = '提示', message = '', buttons = [], mount }) {
     extra.replaceChildren();
     actionsEl.innerHTML = '';
 
-    const finish = (value) => {
+    const finish = (value, force = false) => {
+      if (!force && beforeClose?.(value)===false) return;
       modal.classList.remove('active');
       extra.replaceChildren();
       modal.classList.remove('expanded');
@@ -259,6 +267,11 @@ async function refreshLibrary() {
   acceptLibrary(library, true);
   // 保留正在输入的草稿及其原始版本，保存时再核对冲突。
   render();
+  // 另一页改变回忆偏好或删除日记后，旧的候选列表和预览也应立即失效。
+  if (document.querySelector('#settingsModal.active #randomMemory')) {
+    if (document.querySelector('#confirmModal.active .date-pair')) activeDialogResolver?.(null);
+    openSettings('review');
+  }
 }
 
 const sealed = encryptedSync({
@@ -305,9 +318,11 @@ async function lockBook() {
   document.getElementById('closePrint')?.click();
   clearIndex();
   document.body.classList.add('locking');
-  document.querySelectorAll('video').forEach(video => video.pause());
+  const voice = document.getElementById('voicePanel');
+  if (voice) document.getElementById('stopVoice').click();
+  document.querySelectorAll('video,audio').forEach(video => video.pause());
   const saved = await drafts.flush();
-  if (!saved || state.saving || state.queueProcessing || state.compressingMediaId) {
+  if (!saved || voice || state.saving || state.queueProcessing || state.compressingMediaId) {
     // 保护未成功写入的内容，解锁后可继续处理。
     if (document.querySelector('#passwordDialog').open) document.querySelector('#passwordCancel').click();
     await askPassword('日记本已锁定', '解锁后可继续编辑。', { locked: true, check: unlock });
@@ -419,6 +434,7 @@ async function exportMigration(all = false) {
   const scope = {
     drafts: checked('moveDrafts'), trash: checked('moveTrash'), history: checked('moveHistory'),
     preferences: checked('movePrefs') ? {
+      ...displayPreferences(),
       theme: document.documentElement.dataset.theme, sortOrder: state.sortOrder,
       idleMinutes, reminderDays, autoCompressVideo: state.autoCompressVideo,
       historyLimit: await getMeta('historyLimit', 5)
@@ -518,10 +534,15 @@ async function openSettings(tab = 'paper') {
     if (opening && button.dataset.tab === tab) button.focus();
   });
   body.replaceChildren();
+  modal.querySelector('.dialog-card').scrollTop = 0;
   const open = id => { closeSettings(); openDiaryView(id,true); };
   body.scrollTop = 0;
   if (tab === 'paper') renderThemes(body, changePaper);
-  if (tab === 'review') renderReview(body, currentRows(), open);
+  if (tab === 'review') renderReview(body, currentRows(), {
+    all:state.diaries, books:books(), book:state.book, revision:state.libraryRevision, show:showDialog, notify:showToast,
+    open:row=>open(row.id),
+    write:(date,letter)=>{ closeSettings(); startNewDiary(date,{letter}); }
+  });
   if (tab === 'album') renderAlbum(body, currentRows(), open);
   if (tab === 'publish') renderPublication(body, currentBook(), currentRows(), {
     confirm:confirmAction, download:downloadBlob, notify:showToast, active:rev=>!locking && rev===state.libraryRevision
@@ -599,7 +620,8 @@ async function renderRecovery(body) {
           closeSettings();
           render();
           document.getElementById('tagInputInline').value = row.tagInput;
-          document.getElementById('draftStatus').textContent = '已恢复草稿';
+          document.getElementById('draftStatus').textContent = '已恢复草稿 · '+new Date(row.time).toLocaleTimeString('zh-CN',{hour12:false});
+          if (row.fields.position) document.getElementById('diaryContent').scrollIntoView({block:'center'});
           return;
         }
         if ((discard ?? purge) != null && !await confirmAction({
@@ -803,6 +825,19 @@ async function registerServiceWorker() {
 
 function bindGlobalEvents() {
   trackKeyboard();
+  swipe(entryPage, step => {
+    if (fullDiary && state.currentView!=='editor' && !document.querySelector('.modal.active')) turnPage(step);
+  });
+  swipe(document.getElementById('modalContent'),stepLightbox);
+  document.getElementById('quickNote').onclick = () => startNewDiary(new Date(), {quick:true});
+  window.addEventListener('pagehide', () => drafts.flush());
+  document.addEventListener('paste', e => {
+    if (state.currentView!=='editor' || state.saving || document.querySelector('.modal.active, dialog[open]')) return;
+    const files = Array.from(e.clipboardData?.files || []).filter(f=>f.type.startsWith('image/'));
+    if (!files.length) return;
+    e.preventDefault();
+    enqueueMediaFiles(files);
+  });
   spread.addEventListener('change', () => {
     calendarMonth = null;
     render();
@@ -866,7 +901,7 @@ function bindGlobalEvents() {
   document.getElementById('lightboxPrev').addEventListener('click', () => stepLightbox(-1));
   document.getElementById('lightboxNext').addEventListener('click', () => stepLightbox(1));
   document.getElementById('mediaModal').addEventListener('click', (e) => {
-    if (e.target === e.currentTarget) closeLightbox();
+    if (e.target === e.currentTarget || e.target.id==='modalContent') closeLightbox();
   });
 
   // 通用弹窗关闭
@@ -938,7 +973,7 @@ function bindGlobalEvents() {
   // 提醒尚未保存的编辑及未完成的写入。
   window.addEventListener('beforeunload', (e) => {
     if (locking) return;
-    if (writingSave || changingVault || sealed.busy() || state.queueProcessing || state.compressingMediaId || drafts.needsSave() || state.saving || state.syncInProgress) {
+    if (document.getElementById('voicePanel') || writingSave || changingVault || sealed.busy() || state.queueProcessing || state.compressingMediaId || drafts.needsSave() || state.saving || state.syncInProgress) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -1053,7 +1088,7 @@ async function confirmLeaveEditorIfDirty() {
   if (state.queueProcessing || state.compressingMediaId) {
     const ok = await confirmAction({
       title: '正在处理媒体',
-      message: '当前还有视频或图片正在处理/压缩，离开会取消未完成的任务。确定要离开吗？',
+      message: '当前还有附件正在处理，离开会取消未完成的任务。确定要离开吗？',
       confirmLabel: '取消并离开',
       danger: true
     });
@@ -1081,10 +1116,12 @@ async function confirmLeaveEditorIfDirty() {
 }
 
 function cleanupEditorTempMedia() {
+  document.body.classList.remove('writing-focus');
   drafts.clear();
   state.editorPendingRecords.forEach((_, id) => revokeMediaObjectUrl(id));
   state.editorPendingRecords.clear();
   state.editorOriginal = null;
+  state.readOriginal = null;
   entryPage.replaceChildren();
   state.editorMedia = [];
   state.editorDraft = null;
@@ -1100,13 +1137,13 @@ async function navigateHome() {
   render();
 }
 
-async function startNewDiary(date = new Date()) {
+async function startNewDiary(date = new Date(), {quick=false, letter=''} = {}) {
   if (!(await confirmLeaveEditorIfDirty())) return;
   state.activeDiaryId = null;
-  const starter = startingTemplate(state.workspace, state.book);
+  const starter = !quick && !letter && startingTemplate(state.workspace, state.book);
   state.editorDraft = {
     title: '',
-    content: starter?.text || '',
+    content: letter || starter?.text || '', quick,
     mood: '',
     weather: '',
     tags: [],
@@ -1119,6 +1156,12 @@ async function startNewDiary(date = new Date()) {
   state.uploadQueue = [];
   state.currentView = 'editor';
   render();
+  if (quick || letter) {
+    const text = document.getElementById('diaryContent');
+    text.focus({preventScroll:true});
+    text.setSelectionRange(text.value.length,text.value.length);
+    if (letter) drafts.changed();
+  }
   if (starter) {
     const text = document.getElementById('diaryContent');
     const pos = starter.group ? text.value.indexOf('\n')+1 : text.value.length;
@@ -1130,7 +1173,9 @@ async function startNewDiary(date = new Date()) {
 
 async function openDiaryView(id, fromCalendar = false) {
   if (!(await confirmLeaveEditorIfDirty())) return;
-  if (!state.diaries.some(d => d.id === id)) return;
+  const selected = state.diaries.find(d=>d.id===id);
+  if (!selected) return;
+  if (fromCalendar) switchBook(bookId(selected));
   state.activeDiaryId = id;
   state.currentView = 'view';
   if (fromCalendar) {
@@ -1157,6 +1202,7 @@ function openDiaryEditor(id, diary = fullDiary) {
     content: diary.content || '',
     mood: diary.mood || '',
     weather: diary.weather || '',
+    ...(diary.excludeMemory ? {excludeMemory:true} : {}),
     tags: [...(diary.tags || [])],
     date: diary.date || new Date().toISOString(), localDate: diary.localDate, bookId: bookId(diary)
   };
@@ -1210,12 +1256,14 @@ function computeStats() {
   const totalDiaries = currentRows().length;
   let totalImages = 0;
   let totalVideos = 0;
+  let totalAudio = 0;
   const moodCounts = {};
 
   currentRows().forEach((d) => {
     (d.media || []).forEach((m) => {
       if (m.type === 'video') totalVideos += 1;
-      else totalImages += 1;
+      else if (m.type === 'image') totalImages += 1;
+      else if (m.type === 'audio') totalAudio += 1;
     });
     if (d.mood) moodCounts[d.mood] = (moodCounts[d.mood] || 0) + 1;
   });
@@ -1225,6 +1273,7 @@ function computeStats() {
     totalDiaries,
     totalImages,
     totalVideos,
+    totalAudio,
     topMood: topEntry ? topEntry[0] : '😊'
   };
 }
@@ -1243,6 +1292,7 @@ function updateHeaderStats() {
   const parts = [`${stats.totalDiaries} 篇`];
   if (stats.totalImages > 0) parts.push(`${stats.totalImages} 图`);
   if (stats.totalVideos > 0) parts.push(`${stats.totalVideos} 视频`);
+  if (stats.totalAudio > 0) parts.push(`${stats.totalAudio} 录音`);
   el.textContent = `已珍藏 ${parts.join(' · ')}`;
 }
 
@@ -1739,7 +1789,7 @@ function fillTimelinePage(page, batch) {
                     ${shownMedia.map((m, idx) => `
                       <div class="polaroid-thumb" data-preview-diary="${escapeHtml(diary.id)}" data-preview-index="${idx}" title="${escapeHtml(m.name || '点击预览')}">
                         <div class="polaroid-frame">
-                          ${m.type === 'video' ? `
+                          ${m.type === 'audio' ? '<span class="thumb-video-placeholder">🎙️</span>' : m.type === 'video' ? `
                             <img data-thumb-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name || '视频缩略图')}" hidden>
                             <span class="thumb-video-placeholder" data-fallback-id="${escapeHtml(m.id)}">🎬</span>
                             <span class="video-badge">
@@ -1822,7 +1872,10 @@ function hydrateThumbnails(rootEl) {
 async function loadThumbnail(img) {
   const id = img.dataset.thumbId;
   try {
-    const url = await getMediaObjectUrl(id, { thumb: true, record: state.editorPendingRecords.get(id) });
+    const url = await getMediaObjectUrl(id, {
+      thumb: true, record: state.editorPendingRecords.get(id),
+      read: img.closest('[data-media-card]') ? state.readOriginal : null
+    });
     if (!url || !img.isConnected) return;
     img.src = url;
     img.hidden = false;
@@ -1840,29 +1893,61 @@ function pendingMediaNote(diary) {
 function renderEditorView(container) {
   const isEdit = Boolean(state.activeDiaryId);
   const draft = state.editorDraft;
+  state.readOriginal = captureMedia(state.editorOriginal?.media);
 
   container.innerHTML = `
-    <section class="panel-card">
+    <section class="panel-card ${draft.quick ? 'quick-page' : ''}" id="editorPage">
       <div class="panel-topbar">
-        <h2>${isEdit ? '✏️ 编辑日记' : '✨ 写新日记'}</h2>
+        <h2>${isEdit ? '✏️ 编辑日记' : draft.quick ? '⚡ 随手记' : '✨ 写新日记'}</h2>
         <div class="panel-actions">
           <button type="button" class="btn btn-soft btn-sm" id="editorCancelBtn">← 返回</button>
           <button type="button" class="btn btn-primary btn-sm" id="editorSaveTopBtn">💾 保存日记</button>
         </div>
       </div>
 
+      <div id="continueToday" hidden></div>
+      <div id="quickBar"><small>${escapeHtml(diaryTime(draft).replace('T',' '))}</small>
+        <button class="text-action" id="expandQuick">展开完整编辑器 →</button></div>
       <div id="writingTools" class="writing-tools"></div>
       <button type="button" class="btn btn-primary btn-sm" id="mobileSave">保存</button>
       <p class="draft-status" role="status" id="draftStatus">停笔后自动保存草稿</p>
+      <div id="draftRescue" hidden>
+        <button id="retryDraft">重试保存草稿</button>
+        <button id="copyDraft">复制当前正文</button>
+        <button id="copyEntry">另存为新日记</button>
+      </div>
       <div class="form-grid-2">
         <div class="form-group">
           <label for="diaryTitle">📌 标题</label>
-          <input type="text" class="form-input" id="diaryTitle" placeholder="给这一天起个可爱的标题吧~" value="${escapeHtml(draft.title)}">
+          <input type="text" class="form-input" id="diaryTitle" placeholder="标题（选填）" value="${escapeHtml(draft.title)}">
         </div>
         <div class="form-group">
           <label for="diaryDate">🗓️ 归属日期与时间</label><button type="button" id="fixLocalDate" class="text-action" hidden>固定当前日期</button>
           <input type="datetime-local" class="form-input" id="diaryDate" value="${escapeHtml(toLocalDateTimeInput(draft.date))}">
         </div>
+      </div>
+
+      <div class="form-group writing-content">
+        <div class="form-label-row content-tools">
+          <label for="diaryContent">📝 内容</label>
+          <span class="char-counter" id="charCounter"></span>
+          <button id="writerTemplate" class="text-action" type="button" aria-haspopup="dialog">模板</button>
+          <button id="writerEmoji" class="text-action" type="button" aria-haspopup="dialog">😊 表情</button>
+          <button id="showPrompt" class="text-action" type="button" hidden>灵感</button>
+          <button id="lookUp" class="text-action" type="button">翻查旧文</button>
+        </div>
+        <div class="writing-prompt" id="writingPrompt" hidden>
+          <span id="promptText" aria-live="polite"></span>
+          <div>
+            <button id="nextPrompt" class="text-action" type="button">换一个</button>
+            <button id="usePrompt" class="text-action" type="button">写下来</button>
+            <button id="hidePrompt" class="text-action" type="button" aria-label="收起回忆提示">×</button>
+          </div>
+        </div>
+        <button id="clearStarter" class="text-action" type="button" hidden>本篇改用空白页</button>
+        <div id="editTools"></div>
+        <textarea class="form-input" id="diaryContent" placeholder="${draft.quick?'记下此刻的一句话…':'今天发生了什么有趣的事情呢？'}"></textarea>
+        <label class="studio-check" id="promptPreference"><input type="checkbox" id="autoPrompt"> 新页自动显示灵感提示</label>
       </div>
 
       <div class="form-group">
@@ -1889,27 +1974,6 @@ function renderEditorView(container) {
         </div>
       </div>
 
-      <div class="form-group writing-content">
-        <div class="form-label-row content-tools">
-          <label for="diaryContent">📝 内容</label>
-          <span class="char-counter" id="charCounter"></span>
-          <button id="writerTemplate" class="text-action" type="button" aria-haspopup="dialog">模板</button>
-          <button id="writerEmoji" class="text-action" type="button" aria-haspopup="dialog">😊 表情</button>
-          <button id="showPrompt" class="text-action" type="button" hidden>灵感</button>
-          <button id="lookUp" class="text-action" type="button">翻查旧文</button>
-        </div>
-        <div class="writing-prompt" id="writingPrompt" hidden>
-          <span id="promptText" aria-live="polite"></span>
-          <div>
-            <button id="nextPrompt" class="text-action" type="button">换一个</button>
-            <button id="usePrompt" class="text-action" type="button">写下来</button>
-            <button id="hidePrompt" class="text-action" type="button" aria-label="收起回忆提示">×</button>
-          </div>
-        </div>
-        <button id="clearStarter" class="text-action" type="button" hidden>本篇改用空白页</button>
-        <textarea class="form-input" id="diaryContent" placeholder="今天发生了什么有趣的事情呢？"></textarea>
-      </div>
-
       <div class="form-group">
         <label for="tagInputInline">🏷️ 标签</label>
         <div class="tag-editor" id="tagEditor">
@@ -1920,7 +1984,8 @@ function renderEditorView(container) {
 
       <div class="form-group">
         <div class="form-label-row">
-          <label>📷 照片与视频</label>
+          <label>📷 照片与影音</label>
+          <button id="recordVoice" class="text-action" type="button">🎙️ 录音</button>
           <label class="toggle-chip" title="关闭则直接原画保存，随时可单独点视频「压缩」">
             <input type="checkbox" id="autoCompressToggle" ${state.autoCompressVideo ? 'checked' : ''}>
             <span>大视频自动压缩（≥15MB，保留音轨）</span>
@@ -1929,12 +1994,12 @@ function renderEditorView(container) {
 
         ${pendingMediaNote(state.editorOriginal)}
         <!-- 独立的 file input：永不被进度条销毁，每次选择后立即清空 value -->
-        <input type="file" id="mediaFileInput" accept="image/*,video/*" multiple hidden>
+        <input type="file" id="mediaFileInput" accept="image/*,video/*,audio/*" multiple hidden>
 
         <div class="file-upload-area" id="uploadDropzone" role="button" tabindex="0">
           <div class="icon">📸</div>
-          <p class="upload-title">点击或拖拽上传照片、视频</p>
-          <p class="upload-hint">支持多选并发队列处理 · 保留原画与视频音轨 · 同文件可重复选择</p>
+          <p class="upload-title">添加照片、视频或录音</p>
+          <p class="upload-hint">可多选、拖放或粘贴截图 · 默认保留原件</p>
         </div>
 
         <!-- 独立上传队列容器 -->
@@ -1977,6 +2042,46 @@ function renderEditorView(container) {
     draft.content = contentEl.value;
     drafts.changed();
   });
+
+  attachEditTools(contentEl,draft,drafts);
+  offerContinuation({entries:currentRows(),draft,state,notify:showToast,open:(id,row)=>{
+    cleanupEditorTempMedia();
+    openDiaryEditor(id,row);
+  }});
+  if (draft.quick && 'IntersectionObserver' in window) {
+    const save = document.getElementById('mobileSave');
+    const observer = new IntersectionObserver(([entry])=>{
+      if (!save.isConnected) { observer.disconnect(); return; }
+      save.hidden = draft.quick && entry.isIntersecting;
+    });
+    observer.observe(document.getElementById('editorSaveTopBtn'));
+  }
+  document.getElementById('expandQuick').onclick = () => {
+    draft.quick = false;
+    document.getElementById('mobileSave').hidden = false;
+    document.getElementById('editorPage').classList.remove('quick-page');
+    container.querySelector('h2').textContent = '✨ 写新日记';
+    if (state.editorDirty) drafts.changed();
+    contentEl.focus();
+    contentEl.scrollIntoView({block:'center'});
+  };
+  document.getElementById('recordVoice').onclick = async () => {
+    if (state.queueProcessing || state.compressingMediaId) return showToast('请等附件处理完成再开始录音');
+    const file = await recordVoice(showDialog,showToast);
+    if (file && contentEl.isConnected) enqueueMediaFiles([file]);
+  };
+  document.getElementById('retryDraft').onclick = drafts.flush;
+  document.getElementById('copyEntry').onclick = () => saveCurrentDiary(true);
+  document.getElementById('copyDraft').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(contentEl.value);
+      showToast('正文已复制，请粘贴到安全的地方');
+    } catch {
+      contentEl.focus();
+      contentEl.select();
+      showToast('已全选正文，请手动复制','warning');
+    }
+  };
 
   // 心情/天气（再次点击可取消选中）
   document.getElementById('moodSelector').addEventListener('click', (e) => {
@@ -2118,11 +2223,12 @@ function renderEditorTags() {
   });
 }
 
-// ==================== 串行上传队列 ====================
-async function saveCurrentDiary() {
+// ==================== 保存日记与跨页冲突处理 ====================
+async function saveCurrentDiary(asCopy = false) {
+  asCopy = asCopy === true;
   if (state.saving) return;
   if (state.queueProcessing || state.compressingMediaId) {
-    showToast('请等待当前照片或视频处理完成后再保存哦～', 'warning');
+    showToast('请等附件处理完成再保存', 'warning');
     return;
   }
 
@@ -2142,7 +2248,7 @@ async function saveCurrentDiary() {
 
   const draft = state.editorDraft;
   const now = new Date().toISOString();
-  const existing = state.editorOriginal;
+  const existing = asCopy ? null : state.editorOriginal;
 
   const diaryRecord = {
     id: existing ? existing.id : generateId('diary'),
@@ -2159,13 +2265,15 @@ async function saveCurrentDiary() {
     ...(existing?.copiedFrom ? { copiedFrom: existing.copiedFrom } : {}),
     ...(existing?.favorite ? { favorite: true } : {}),
     ...(existing?.pinned ? { pinned: true } : {}),
-    ...(existing?.pendingMedia ? { pendingMedia: existing.pendingMedia } : {}),
+    ...(state.editorOriginal?.excludeMemory || draft.excludeMemory ? {excludeMemory:true} : {}),
+    ...(state.editorOriginal?.pendingMedia ? {pendingMedia:state.editorOriginal.pendingMedia} : {}),
     media: state.editorMedia.map((m) => ({
       id: m.id,
       type: m.type,
       name: m.name,
       size: m.size,
       mimeType: m.mimeType,
+      ...(m.caption ? {caption:m.caption} : {}),
       duration: m.duration || null
     }))
   };
@@ -2176,12 +2284,19 @@ async function saveCurrentDiary() {
   }
 
   state.saving = true;
+  let failed = false, saveCopy = false;
   document.getElementById('app').inert = true;
   try {
     // 快速插入表情并立即保存时，让偏好写入先结束。其失败不影响正文保存。
     await writingSave?.catch(() => {});
+    let records = [...state.editorPendingRecords.values()];
+    if (asCopy && state.editorOriginal) {
+      const copy = await independentAttachments(diaryRecord.media,state.editorPendingRecords,state.readOriginal);
+      diaryRecord.media = copy.media;
+      records = copy.records;
+    }
     const result = await changeDiary({
-      draft: await drafts.settle(), expected: existing, diary: diaryRecord, records: [...state.editorPendingRecords.values()]
+      draft: await drafts.settle(), expected: existing, diary: diaryRecord, records
     });
     result.removed.forEach(revokeMediaObjectUrl);
     await acceptChange(result);
@@ -2198,13 +2313,53 @@ async function saveCurrentDiary() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     afterChange();
   } catch (err) {
-    console.error('保存日记失败:', err);
-    showToast(`保存失败：${errorText(err)}`, 'error', 4500);
+    let saved = err.current;
+    // 两个标签页几乎同时提交时，变化可能发生在初次读取和写事务之间。
+    if (err.code==='REVISION_CHANGED' && existing) {
+      const latest=await getDiary(existing.id).catch(()=>existing);
+      if (JSON.stringify(latest)!==JSON.stringify(existing)) saved=latest;
+    }
+    if (existing && (err.code==='DIARY_CONFLICT' || saved!==undefined)) {
+      const {action,merged} = await resolveConflict(showDialog,diaryRecord,saved);
+      if (action==='copy') {
+        saveCopy = true;
+      } else if (action==='merge') {
+        const ids = new Set(state.editorMedia.map(m=>m.id));
+        const available = new Set(saved.media.map(m=>m.id));
+        const missing = state.editorMedia.filter(m=>!available.has(m.id) && !state.editorPendingRecords.has(m.id));
+        if (missing.length) {
+          try {
+            const copy=await independentAttachments(missing,state.editorPendingRecords,state.readOriginal);
+            copy.records.forEach((record,i)=>{
+              state.editorPendingRecords.set(record.id,record);
+              Object.assign(missing[i],{id:record.id,isNew:true});
+            });
+          } catch (error) { showToast(error.message,'warning'); return; }
+        }
+        state.editorOriginal = saved;
+        state.readOriginal = captureMedia(saved.media);
+        for (const m of saved.media) if (!ids.has(m.id)) state.editorMedia.push({...m,isNew:false});
+        draft.tags = [...new Set([...draft.tags,...saved.tags])];
+        const text = document.getElementById('diaryContent');
+        text.dispatchEvent(new Event('beforeinput'));
+        text.value = merged;
+        text.dispatchEvent(new Event('input',{bubbles:true}));
+        renderEditorTags();
+        renderEditorMedia();
+        showToast('已载入合并稿，请检查后保存');
+      }
+    } else {
+      console.error('保存日记失败:', err);
+      failed = true;
+      showToast(`保存失败：${errorText(err)}`, 'error', 4500);
+    }
   } finally {
     document.getElementById('app').inert = false;
     state.saving = false;
-    if (state.editorDirty) drafts.changed();
+    if (state.editorDirty && !saveCopy) drafts.changed();
+    if (failed) document.getElementById('draftRescue').hidden = false;
   }
+  if (saveCopy && state.editorDraft===draft) await saveCurrentDiary(true);
 }
 
 // -------------------- 详情视图 --------------------
@@ -2212,7 +2367,8 @@ function renderDetailView(container, diary) {
   const mood = getMoodByEmoji(diary.mood);
   const weather = getWeatherByEmoji(diary.weather);
   const parts = getDateParts(diaryTime(diary));
-  const images = (diary.media || []).filter((m) => m.type !== 'video');
+  const images = (diary.media || []).filter((m) => m.type === 'image');
+  const audio = (diary.media || []).filter(m=>m.type==='audio');
   const videos = (diary.media || []).filter((m) => m.type === 'video');
 
   container.innerHTML = `
@@ -2244,6 +2400,9 @@ function renderDetailView(container, diary) {
       </div>
 
       <div class="entry-time">归属 ${escapeHtml(diaryTime(diary).replace('T',' '))} · 保存于 ${escapeHtml(toLocalDateTimeInput(diary.updatedAt ?? diary.createdAt ?? diary.date).replace('T',' '))}</div>
+      <div class="reading-line"><span id="readingNote"></span>
+        <button id="memoryOptOut" type="button" class="text-action" aria-pressed="${!!diary.excludeMemory}">${diary.excludeMemory?'允许加入回忆':'不在回忆中出现'}</button></div>
+      <progress id="readProgress" max="1" hidden aria-label="阅读进度"></progress>
       <div class="view-content">${escapeHtml(diary.content || '这一天还没有写下文字…')}</div>
 
       ${pendingMediaNote(diary)}
@@ -2252,12 +2411,15 @@ function renderDetailView(container, diary) {
         <div class="view-media-grid" id="detailImagesGrid">
           ${images.map((m) => `
             <div class="view-media-item" data-detail-media-id="${escapeHtml(m.id)}">
-              <img data-full-img-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.name || '照片')}" loading="lazy">
+              <img data-full-img-id="${escapeHtml(m.id)}" alt="${escapeHtml(m.caption || m.name || '照片')}" loading="lazy">
+              ${m.caption ? `<div class="photo-caption">${escapeHtml(m.caption)}</div>` : ''}
             </div>
           `).join('')}
         </div>
       ` : ''}
 
+      ${audio.map(m=>`<div class="voice-note"><span>🎙️ ${escapeHtml(m.name)}</span>
+        <audio controls preload="metadata" data-full-video-id="${escapeHtml(m.id)}"></audio></div>`).join('')}
       ${videos.length > 0 ? `
         <div class="view-media-grid" id="detailVideosGrid">
           ${videos.map((m) => `
@@ -2283,7 +2445,8 @@ function renderDetailView(container, diary) {
   `;
 
   document.getElementById('detailBackBtn').addEventListener('click', navigateHome);
-  for (const [id, flag] of [['favoriteBtn', 'favorite'], ['pinBtn', 'pinned']]) {
+  stopReading = readingProgress(container,diary,spread);
+  for (const [id, flag] of [['favoriteBtn', 'favorite'], ['pinBtn', 'pinned'], ['memoryOptOut','excludeMemory']]) {
     const button = document.getElementById(id);
     button.onclick = async () => {
       button.disabled = true;
@@ -2329,8 +2492,10 @@ function renderDetailView(container, diary) {
   hydrateDetailMedia(container).catch(() => showToast('附件读取失败，请在「备份」中检查媒体完整性', 'warning'));
 }
 
-let detailObserver;
+let detailObserver, stopReading;
 function stopDetailMedia() {
+  stopReading?.();
+  stopReading = null;
   detailObserver?.disconnect();
   detailObserver = null;
   entryPage.querySelectorAll('[data-full-video-id]').forEach(releaseVideo);
@@ -2423,21 +2588,26 @@ async function renderLightboxItem() {
   const hasMultiple = state.lightboxItems.length > 1;
   prevBtn.hidden = !hasMultiple;
   nextBtn.hidden = !hasMultiple;
-  caption.textContent = `${state.lightboxIndex + 1} / ${state.lightboxItems.length} · ${item.name || ''} (${formatFileSize(item.size)})`;
+  caption.textContent = `${state.lightboxIndex + 1} / ${state.lightboxItems.length} · ${item.caption || item.name || ''} (${formatFileSize(item.size)})`;
   content.innerHTML = `<div class="loading-icon" style="color:#fff;">🌸</div>`;
 
-  const pendingRec = state.editorPendingRecords.get(item.id) || null;
-  const url = await getMediaObjectUrl(item.id, { thumb: false, record: pendingRec }).catch(() => null);
+  const url = await getMediaObjectUrl(item.id, {
+    record: state.editorPendingRecords.get(item.id),
+    read: state.lightboxItems===state.editorMedia ? state.readOriginal : null
+  }).catch(() => null);
   if (item !== state.lightboxItems[state.lightboxIndex]) return;
   if (!url) {
     content.innerHTML = `<p style="color:#fff;">未能加载媒体文件</p>`;
     return;
   }
 
-  if (item.type === 'video') {
+  if (item.type === 'audio') {
+    content.innerHTML = `<audio src="${url}" controls></audio>`;
+  } else if (item.type === 'video') {
     content.innerHTML = `<video src="${url}" controls autoplay playsinline></video>`;
   } else {
-    content.innerHTML = `<img src="${url}" alt="${escapeHtml(item.name || '照片')}">`;
+    content.innerHTML = `<img src="${url}" alt="${escapeHtml(item.caption || item.name || '照片')}">`;
+    zoomImage(content.querySelector('img'));
   }
 }
 
@@ -2478,7 +2648,7 @@ async function openBackupModal() {
   body.innerHTML = `
     <div class="backup-section">
       <h3>💾 本机存储空间（IndexedDB）</h3>
-      <p>已记录 <strong>${state.diaries.length}</strong> 篇日记，照片与视频保存在此浏览器中。</p>
+      <p>已记录 <strong>${state.diaries.length}</strong> 篇日记，照片、视频和录音保存在此浏览器中。</p>
       ${estimate ? `
         <div class="storage-meter">
           <div class="storage-meter-fill" style="width: ${pct}%"></div>
@@ -2487,7 +2657,9 @@ async function openBackupModal() {
       ` : '<div class="backup-note">浏览器未返回具体配额信息</div>'}
       <div class="backup-btn-row">
         <button type="button" class="btn btn-paper btn-sm" id="checkMediaBtn">检查媒体完整性</button>
+        <button type="button" class="btn btn-paper btn-sm" id="healthBtn">数据健康检查</button>
       </div>
+      <p class="backup-note" role="status" id="healthResult"></p>
       <div class="review-line">
         <span id="persistStatus">${persisted ? '已启用持久存储' : persist ? '浏览器可能清理本机数据' : '此浏览器不支持申请持久存储'}</span>
         ${persist && !persisted ? '<button class="text-action" id="persistBtn">申请持久存储</button>' : ''}
@@ -2506,9 +2678,12 @@ async function openBackupModal() {
       <div class="backup-btn-row">
         <button class="btn btn-primary btn-sm" id="confirmDownloadBtn" hidden>已确认保存到本机</button>
         <button class="btn btn-paper btn-sm" id="verifyBackupBtn">校验已有文件</button>
+        <button class="btn btn-paper btn-sm" id="trialRestoreBtn">试恢复备份</button>
+        <input type="file" id="trialInput" accept=".json,.zip,.cdiary,application/json,application/zip,application/octet-stream" hidden multiple>
       </div>
-      <p class="backup-note">只读检查备份，并与本机已保存日记和附件逐一比较。不会导入文件。</p>
+      <p class="backup-note">校验会和本机日记逐一比较。试恢复在内存里检查文件能否读回，不会修改日记，也不检查本机剩余空间。</p>
       <p id="verifyResult" role="status"></p>
+      <p id="trialResult" role="status"></p>
     </div>
     <div class="backup-section">
       <h3>${secure ? '导出加密备份' : '导出完整备份'}</h3>
@@ -2588,6 +2763,35 @@ async function openBackupModal() {
   renderBackupStatus();
   document.getElementById('exportMigration').onclick = () => exportMigration();
   document.getElementById('verifyBackupBtn').onclick = () => document.getElementById('verifyInput').click();
+  const trialButton=body.querySelector('#trialRestoreBtn');
+  const trialInput=body.querySelector('#trialInput');
+  trialButton.onclick=()=>trialInput.click();
+  trialInput.onchange=async()=>{
+    const files=[...trialInput.files];
+    trialInput.value='';
+    if (!files.length) return;
+    const message=body.querySelector('#trialResult');
+    trialButton.disabled=true;
+    message.textContent='正在内存中试恢复，请稍候…';
+    try {
+      const data=await readFiles(files,requestFilePassword);
+      message.textContent=data ? await trialRestore(data) : '';
+    } catch (err) { message.textContent='试恢复失败：'+errorText(err); }
+    finally { trialButton.disabled=false; }
+  };
+  body.querySelector('#healthBtn').onclick=async e=>{
+    const button=e.currentTarget, result=body.querySelector('#healthResult');
+    button.disabled=true;
+    result.textContent='正在只读检查日记、模板、草稿和附件…';
+    try {
+      const h=await inspectLibrary();
+      result.textContent=`已检查 ${h.diaries} 篇日记、${h.trash} 篇回收站日记、${h.templates} 份模板、${h.drafts} 篇草稿。`+
+        (h.problems || h.draftProblems || h.pending
+          ? `其中 ${h.problems} 篇日记或其附件异常，${h.draftProblems} 篇草稿异常，${h.pending} 个附件待恢复。请先备份可用内容，再核对原完整备份。`
+          : '未发现日期、正文或附件引用异常。');
+    } catch (err) { result.textContent='检查未完成：'+errorText(err); }
+    finally { button.disabled=false; }
+  };
   document.getElementById('confirmDownloadBtn').onclick = async () => {
     const pending = generated;
     if (!pending) return;
@@ -2805,6 +3009,7 @@ async function handleImportFile(files) {
       updates?.postMessage('binding');
     }
     if (preferences) {
+      saveDisplayPreferences(preferences);
       state.sortOrder = preferences.sortOrder;
       state.autoCompressVideo = preferences.autoCompressVideo;
       idleMinutes = preferences.idleMinutes;

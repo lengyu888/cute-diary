@@ -7,7 +7,7 @@ export const bookId = entry => entry.bookId || 'main';
 export const diaryTime = entry => entry.localDate || toLocalDateTimeInput(entry.date);
 export const dayKey = entry => diaryTime(entry).slice(0, 10);
 export function entryFields(row) {
-  const fields = {};
+  const fields = row.excludeMemory===true ? {excludeMemory:true} : {};
   if (row.bookId !== undefined) {
     if (typeof row.bookId !== 'string' || !/^[a-zA-Z0-9_-]{1,120}$/.test(row.bookId)) throw new Error('手账编号无效');
     fields.bookId = row.bookId;

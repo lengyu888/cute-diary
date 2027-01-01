@@ -21,15 +21,28 @@ export function createDraftSession(state, toast) {
   let queue = Promise.resolve();
   let sequence = 0, saved = 0;
 
-  function status(message) {
+  function status(message, error = false) {
+    const rescue = document.getElementById('draftRescue');
+    if (rescue) rescue.hidden = !error;
     const el = document.getElementById('draftStatus');
     if (el) el.textContent = message;
+  }
+
+  function moved() {
+    if (!current || state.saving || !state.editorDirty) return;
+    if (saved === sequence) {
+      sequence++;
+      clearTimeout(timer);
+      timer = setTimeout(flush, 1200);
+    }
   }
 
   function changed() {
     if (!state.editorDraft) return;
     current ??= { id: generateId('draft'), stamp: null };
     state.editorDirty = true;
+    const offer = document.getElementById('continueToday');
+    if (offer) offer.hidden = true;
     sequence++;
     status('正在编辑…');
     clearTimeout(timer);
@@ -39,8 +52,10 @@ export function createDraftSession(state, toast) {
   async function flush() {
     clearTimeout(timer);
     if (!current || !state.editorDirty || state.saving || sequence === saved) return true;
+    status('正在自动保存草稿…');
     const session = current;
     const version = sequence;
+    const readOriginal = state.readOriginal;
     const draft = {
       time: Date.now(), original: originalFields(state.editorOriginal),
       fields: structuredClone(state.editorDraft), media: structuredClone(state.editorMedia),
@@ -50,18 +65,20 @@ export function createDraftSession(state, toast) {
     queue = queue.then(async () => {
       if (session !== current || saved >= version) return true;
       try {
-        session.stamp = await writeDraft(session.id, draft, session.stamp);
+        session.stamp = await writeDraft(session.id, draft, session.stamp, readOriginal);
       } catch (err) {
         if (err.code !== 'DRAFT_CONFLICT') throw err;
         session.id = generateId('draft');
-        session.stamp = await writeDraft(session.id, draft, null);
+        session.stamp = await writeDraft(session.id, draft, null, readOriginal);
         toast('另一页改过这份草稿，当前内容已保存为独立草稿', 'info');
       }
+      if (session !== current) return true;
       saved = version;
-      if (sequence === saved) status('草稿已保存在本机');
+      if (sequence === saved) status('草稿已保存 · 本机 ' + new Date(draft.time).toLocaleTimeString('zh-CN',{hour12:false}));
       return true;
     }).catch(err => {
-      status('草稿未保存，请及时保存日记');
+      if (session !== current) return false;
+      status('草稿未保存，请重试或先复制正文', true);
       toast(err.name === 'QuotaExceededError' ? '本机空间不足，草稿未保存。请先备份并释放空间，勿清除站点数据。' :
         '草稿保存失败：' + err.message, 'warning');
       return false;
@@ -109,6 +126,7 @@ export function createDraftSession(state, toast) {
     state.editorOriginal = conflict ? null : live ?? null;
     state.activeDiaryId = state.editorOriginal?.id ?? null;
     state.editorDraft = row.fields;
+    if (row.original?.excludeMemory) state.editorDraft.excludeMemory = true;
     state.editorMedia = media;
     state.editorPendingRecords = pending;
     state.editorDirty = true;
@@ -116,5 +134,5 @@ export function createDraftSession(state, toast) {
     sequence = saved = 1;
   }
 
-  return { changed, flush, settle, discard, clear, restore, needsSave: () => sequence !== saved };
+  return { changed, moved, flush, settle, discard, clear, restore, needsSave: () => sequence !== saved };
 }
